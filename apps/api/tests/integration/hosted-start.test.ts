@@ -5,6 +5,11 @@
    a first start that never finished is seeded again, a setting that would open the administrator workspace to
    everyone is refused, and without BIOPTIME_PROFILE the ordinary server starts with nothing prepared.
 
+   Then what a host or a slip does to a start: a second start on the same data while the first prepares it refuses
+   and touches nothing; a start killed in the middle of its seed is seeded again by the next one; a stop asked for
+   during the seed ends the process at once; a port another program holds is refused in one line before anything is
+   prepared. (The warm-up listener that answers while the data is prepared: tests/integration/hosted-warmup.test.ts.)
+
    Every start here is given HOST=127.0.0.1, so a test never listens beyond this machine; that the hosted profile
    chooses 0.0.0.0 by itself is checked on the plan (tests/unit/hosted-environment.test.ts). */
 import { test, after } from 'node:test';
@@ -17,7 +22,8 @@ import { hmacHex, totpCode, verifyPassword } from '../../src/lib/crypto.js';
 import { PUBLISHED_SECRETS } from '../../src/hosted/environment.js';
 import { DEMO_PASSWORDS, DEMO_MFA_SECRET } from '../../src/seed/seed.js';
 import { OPEN_PREVIEW_ACCOUNTS } from '../../src/auth/openPreview.js';
-import { cleanEnv, cleanup, fileLink, freePort, http, launch, publishedCredentials, rows, tempFolder, untilListening } from '../hostedHarness.js';
+import { readHolder } from '../../src/hosted/claim.js';
+import { cleanEnv, cleanup, exitWithin, fileLink, freePort, http, launch, publishedCredentials, rows, tempFolder, untilListening, untilOutput } from '../hostedHarness.js';
 
 after(cleanup);
 
@@ -314,4 +320,90 @@ test('a start that cannot be prepared is refused in one line: exit code 1, nothi
     if (vars.DATA_DIR && !foundWhilePreparing(vars)) assert.equal(fs.existsSync(vars.DATA_DIR), false, 'refused before anything was written');
     if (vars.DATA_DIR && fs.existsSync(vars.DATA_DIR) && fs.statSync(vars.DATA_DIR).isDirectory()) assert.deepEqual(fs.readdirSync(vars.DATA_DIR), ['hosted-secrets.json'], 'no database was made');
   }
+});
+
+/* ---------- what a host or a slip does to a start ---------- */
+
+const SEEDING = /\[bioptime-start\] first start: seeding the demo data/;
+const launchHosted = (dir: string, port: number) => launch(['--import', 'tsx', 'src/hosted.ts'], { cwd: API_ROOT, env: cleanEnv({ HOST: '127.0.0.1', PORT: String(port), BIOPTIME_PROFILE: 'hosted', DATA_DIR: dir }) });
+const leftovers = (dir: string) => fs.readdirSync(dir).filter((f) => /\.(seeding|preparing)/.test(f));
+const ONE_LINE = (output: string) => output.split('\n').filter((l) => l.startsWith('[bioptime-start] '));
+
+test('two starts on one data folder: while the first prepares the data the second refuses in one line and touches nothing; the first then serves all of it', { ...LIMIT, skip: process.platform === 'win32' && 'the first start is held with SIGSTOP' }, async () => {
+  assert.ok(seededUsers, 'the first start ran');
+  const dir = path.join(root, 'two starts');
+  const db = path.join(dir, 'bioptime.sqlite');
+  const portA = await freePort();
+  const a = launchHosted(dir, portA);
+  await untilOutput(a, SEEDING);
+  // the first start, held in the middle of its preparation, as a slow host holds it
+  a.signal('SIGSTOP');
+  try {
+    const before = fs.readdirSync(dir).sort();
+    const b = launchHosted(dir, await freePort());
+    assert.equal(await exitWithin(b, 90_000), 1, b.output());
+    assert.deepEqual(ONE_LINE(b.output()), [`[bioptime-start] the server was not started: another Bioptime server (process ${a.pid}) is preparing the data in ${dir}: let it finish, or stop it, then start this one again`]);
+    assert.doesNotMatch(b.output(), /^\s+at /m, 'no stack trace');
+    assert.deepEqual(fs.readdirSync(dir).sort(), before, 'the second start made, moved and removed nothing');
+    assert.equal(readHolder(`${db}.preparing`)?.pid, a.pid, 'the claim is still the first start\'s');
+  } finally { a.signal('SIGCONT'); }
+  await untilListening(a, `http://127.0.0.1:${portA}`);
+  assert.equal((await openPreview(http(`http://127.0.0.1:${portA}`), 'member')).status, 200);
+  assert.equal(await a.stop(), 0, a.output());
+  assert.equal(count(db, 'SELECT COUNT(*) n FROM users'), seededUsers, 'all of the demo is in the database the first start served');
+  assert.deepEqual(leftovers(dir), [], 'no marker and no claim are left');
+});
+
+test('a start killed in the middle of its first seed leaves its marker, and the next start seeds again from nothing', LIMIT, async () => {
+  assert.ok(seededUsers, 'the first start ran');
+  const dir = path.join(root, 'killed start');
+  const db = path.join(dir, 'bioptime.sqlite');
+  const first = launchHosted(dir, await freePort());
+  await untilOutput(first, SEEDING);
+  // the seed has begun to write the database: now the start is cut off, as a host's hard stop or a power cut does it
+  const deadline = Date.now() + 90_000;
+  while (!fs.existsSync(db)) { assert.ok(Date.now() < deadline, first.output()); await new Promise((r) => setTimeout(r, 5)); }
+  first.signal('SIGKILL');
+  assert.equal(await first.exit, null, 'it was killed');
+  assert.doesNotMatch(first.output(), /data: fresh/, 'it was cut off before the data was ready');
+  assert.equal(fs.existsSync(`${db}.seeding`), true, 'the marker of the unfinished seed is still there');
+  // the next start: the abandoned claim is taken over, and all of the demo is seeded again
+  const { proc, api } = await start({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: dir });
+  assert.equal((await openPreview(api, 'member')).status, 200);
+  assert.equal(await proc.stop(), 0, proc.output());
+  const lines = startLines(proc.output());
+  for (const line of ['first start: seeding the demo data (a few seconds; up to a minute on a small host)', 'data: fresh, the demo data was seeded at this start']) assert.ok(lines.includes(line), `the start-up block says "${line}":\n${lines.join('\n')}`);
+  assert.equal(count(db, 'SELECT COUNT(*) n FROM users'), seededUsers);
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test('hosted: a stop asked for during the first seed ends the process at once, before the server starts', LIMIT, async () => {
+  const dir = path.join(root, 'stopped start');
+  const proc = launchHosted(dir, await freePort());
+  await untilOutput(proc, SEEDING);
+  const asked = Date.now();
+  proc.signal('SIGTERM');
+  const code = await exitWithin(proc, 30_000);
+  const took = Date.now() - asked;
+  assert.equal(code, 0, proc.output());
+  assert.ok(took < 5_000, `the stop took ${took} ms`);
+  assert.ok(startLines(proc.output()).includes('stopped (SIGTERM) before the server started; the next start prepares again whatever was not finished'), proc.output());
+  assert.doesNotMatch(proc.output(), /bioptime-api|Server listening/);
+  assert.equal(fs.existsSync(path.join(dir, 'bioptime.sqlite.seeding')), true, 'the marker stays: the next start seeds again');
+});
+
+test('a port another program holds is refused in one line before anything is prepared, on every profile', LIMIT, async () => {
+  const port = await freePort();
+  const holder = net.createServer();
+  await new Promise<void>((resolve) => holder.listen(port, '127.0.0.1', resolve));
+  try {
+    for (const vars of [{ BIOPTIME_PROFILE: 'hosted' }, { BIOPTIME_PROFILE: 'hosted', BIOPTIME_MODE: 'development' }, { BIOPTIME_PROFILE: 'desktop' }] as Array<Record<string, string>>) {
+      const dir = path.join(root, 'busy port', Object.values(vars).join(' '));
+      const proc = launch(['--import', 'tsx', 'src/hosted.ts'], { cwd: API_ROOT, env: cleanEnv({ HOST: '127.0.0.1', PORT: String(port), DATA_DIR: dir, ...vars }) });
+      assert.equal(await exitWithin(proc, 90_000), 1, proc.output());
+      assert.deepEqual(ONE_LINE(proc.output()), [`[bioptime-start] the server was not started: port ${port} on 127.0.0.1 is already in use by another program: stop that program, or choose another PORT`], JSON.stringify(vars));
+      assert.doesNotMatch(proc.output(), /^\s+at /m, 'no stack trace');
+      assert.equal(fs.existsSync(dir), false, 'nothing was prepared');
+    }
+  } finally { await new Promise((resolve) => holder.close(resolve)); }
 });

@@ -13,14 +13,15 @@ import { seedDemo } from './seed.js';
 export const SEED_CONFIG = { LABSTACK_STANDIN_SPEED: 'manual', JOBS_ENABLED: 'false' } as const;
 
 /** Applies the migrations, then seeds the demo data (a database that already holds it is left as it is). Returns the
- *  seed's summary. */
+ *  seed's summary. The database is closed whatever happens: a failed first start removes it, which Windows allows
+ *  only once nothing holds it open. */
 export async function migrateAndSeed(config: Config): Promise<Record<string, unknown>> {
   const db = new Db(config.databasePath);
-  db.migrate();
-  const services = createServices(config, db);
-  const summary = await seedDemo(systemCtx(db, config), services);
-  db.close();
-  return summary;
+  try {
+    db.migrate();
+    const services = createServices(config, db);
+    return await seedDemo(systemCtx(db, config), services);
+  } finally { db.close(); }
 }
 
 /** Deletes the database file (with its -wal and -shm files), then migrates and seeds from nothing. Demo mode only, and

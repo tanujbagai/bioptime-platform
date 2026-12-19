@@ -133,8 +133,9 @@ export function planEnvironment(env: Readonly<Record<string, string | undefined>
     set.PUBLIC_ORIGIN = origin ?? (hosted ? `http://localhost:${port}` : `http://127.0.0.1:${port}`);
   }
 
-  // data: one folder for the database, the uploads and the generated secrets
-  const dataDirGiven = given('DATA_DIR');
+  // data: one folder for the database, the uploads and the generated secrets. Trimmed like PORT: a space pasted
+  // before or after the folder would otherwise send the data to another folder, unseen
+  const dataDirGiven = given('DATA_DIR')?.trim();
   if (!hosted && dataDirGiven === undefined) return nothing('BIOPTIME_PROFILE=desktop needs DATA_DIR: the folder on this computer that keeps the demo data (the desktop app passes it)');
   const dataDir = dataDirGiven !== undefined ? path.resolve(probes.apiRoot, dataDirGiven) : probes.isWritableDir('/data') ? '/data' : path.join(probes.apiRoot, 'data');
   fill('DATABASE_PATH', path.join(dataDir, 'bioptime.sqlite'));

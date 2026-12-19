@@ -31,6 +31,9 @@ import { assertStorageReady } from '../domain/files.js';
 import { madeByDef } from './route.js';
 import { OPEN_PREVIEW_RESTRICTED, OPEN_PREVIEW_WORKSPACES, endOpenPreviewSessions } from '../auth/openPreview.js';
 import { apiCacheControl, compressPayload, portalCacheControl, siteCacheControl, CACHE_DAY, CACHE_REVALIDATE } from './static-delivery.js';
+import { registerHostGuard } from './hostGuard.js';
+import { registerPreviewGate } from './previewGate.js';
+import { registerBodyBudget } from './bodyBudget.js';
 
 export const API_VERSION = '0.1.0';
 export const SESSION_COOKIE = 'bp_session';
@@ -50,7 +53,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const trustProxy = config.TRUST_PROXY === 'true' ? true : config.TRUST_PROXY ? config.TRUST_PROXY : false;
   // request logs never carry a sign-in token: ?token= values (activation and invitation pages) are redacted
   const logger = opts.logger ? { serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: redactTokens(r.url), host: r.hostname, remoteAddress: r.ip }) }, ...(opts.logStream ? { stream: opts.logStream } : {}) } : false;
-  const app = Fastify({ logger, trustProxy, bodyLimit: 1024 * 1024 });
+  // requestTimeout: a request must arrive whole within ten minutes, so a body that stops arriving gives back what it
+  // holds (bodyBudget.ts); minutes, because a 7.5 MB photo from a slow phone connection takes minutes. Fastify's own
+  // default, 0, waits for ever
+  const app = Fastify({ logger, trustProxy, bodyLimit: 1024 * 1024, requestTimeout: 10 * 60 * 1000 });
   // "is this an API request": decided on the routed path, never on the raw URL (percent-encoding could dodge a prefix test)
   const isApi = (req: { routeOptions?: { url?: string }; url: string }) => (req.routeOptions?.url ?? '').startsWith('/api/') || (req.routeOptions?.url ?? '') === '/api';
   app.decorate('services', services);
@@ -58,6 +64,11 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.decorate('db', db);
   app.decorateRequest('ctx', null as unknown as Ctx);
   app.decorateRequest('rawBody', undefined as unknown as string);
+
+  // the two request guards run before every other hook: the host-name guard first (ALLOWED_HOSTS, hostGuard.ts), then
+  // the preview gate (PREVIEW_GATE_PASSWORD, previewGate.ts). Each registers nothing while its variable is unset
+  registerHostGuard(app, config.allowedHosts);
+  const previewGate = registerPreviewGate(app, config);
 
   // keep the raw JSON for webhook signature checks
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -73,7 +84,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 64 * 1024 }, (_req, body, done) => {
     try { done(null, Object.fromEntries(new URLSearchParams(body as string))); } catch (e) { done(e as Error); }
   });
-  await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) });
+  // the host's health check (GET or HEAD of exactly /api/health) is never counted: behind a proxy it shares an address
+  // with every visitor, and a host that got 429 from it would restart a healthy server
+  const isHealthCheck = (req: { method: string; url: string }) => (req.method === 'GET' || req.method === 'HEAD') && req.url.split('?')[0] === '/api/health';
+  await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) || isHealthCheck(req) });
 
   const csp = readCsp(config.websiteDir);
   const portalPolicy = portalCsp(csp);
@@ -97,6 +111,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
   // text responses travel compressed (node's zlib; rules and exclusions in static-delivery.ts)
   app.addHook('onSend', async (req, reply, payload) => compressPayload(req, reply, payload, !isApi(req)));
+  // the preview gate's own headers come after the policies above, and its password form runs every hook of the app
+  previewGate?.finish();
 
   // who is calling: cookie (web) or bearer (mobile); state-changing cookie requests must carry the client header (CSRF)
   app.addHook('onRequest', async (req) => {
@@ -113,6 +129,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       throw new AppError('CSRF', 403, 'Missing X-Bioptime-Client header');
     }
   });
+  // the request bodies held at once, per address and in all (bodyBudget.ts): counted just before a body is read, after
+  // every onRequest check (host name, preview gate, session, rate limits), so a request one of them refused never counts
+  registerBodyBudget(app);
 
   // clean URLs for the website, as Cloudflare's html_handling does in production: /about.html -> /about, /x/index.html -> /x/
   // (or -> /x when the folder has no index of its own and x.html is the page, as blog/ beside blog.html: cr-m1)
@@ -324,6 +343,7 @@ const STATIC_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.map': 'application/json',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.html': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
 };
 
 function readCsp(websiteDir: string): string {

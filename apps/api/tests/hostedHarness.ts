@@ -39,17 +39,26 @@ export function cleanEnv(vars: Record<string, string>): Record<string, string> {
 }
 
 export type Started = {
+  /** The process id. */
+  pid: number;
   /** Everything the process printed so far (stdout and stderr). */
   output: () => string;
   /** The exit code, once it has ended (null when a signal ended it). */
   exit: Promise<number | null>;
+  /** Sends a signal to this process (a stop, a pause, a hard kill), as a host or a person would. */
+  signal: (name: NodeJS.Signals) => void;
   /** Asks the process to stop (SIGTERM) and returns its exit code; it is killed if it has not stopped after ten seconds. */
   stop: () => Promise<number | null>;
 };
 
 /** Starts `node <args>` with exactly this environment. */
 export function launch(args: string[], opts: { cwd: string; env: Record<string, string> }): Started {
-  const child = spawn(process.execPath, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  return launchCommand(process.execPath, args, opts);
+}
+
+/** Starts a command with exactly this environment (launch() starts node). */
+export function launchCommand(command: string, args: string[], opts: { cwd: string; env: Record<string, string> }): Started {
+  const child = spawn(command, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
   running.add(child);
   let out = '';
   child.stdout.on('data', (d) => { out += String(d); });
@@ -62,18 +71,51 @@ export function launch(args: string[], opts: { cwd: string; env: Record<string, 
     clearTimeout(timer);
     return code;
   };
-  return { output: () => out, exit, stop };
+  const signal = (name: NodeJS.Signals) => { if (child.exitCode === null && child.signalCode === null) child.kill(name); };
+  return { pid: child.pid!, output: () => out, exit, signal, stop };
 }
 
-/** Waits until the server answers GET /api/health with 200. Fails with the process's output when it ends first or
- *  takes longer than the limit (a seed on a busy machine is slow, so the limit is generous). */
+/** The exit code of a process that must end by itself within the limit. When it does not, it is killed and this
+ *  fails with its output. */
+export async function exitWithin(proc: Started, limitMs: number): Promise<number | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), limitMs); });
+  const result = await Promise.race([proc.exit, late]);
+  clearTimeout(timer);
+  if (result === 'late') { proc.signal('SIGKILL'); throw new Error(`the process did not end within ${limitMs} ms:\n${proc.output()}`); }
+  return result;
+}
+
+/** Waits until the process has printed something that matches. Fails with its output when it ends first or takes
+ *  longer than the limit. */
+export async function untilOutput(proc: Started, pattern: RegExp, limitMs = 90_000): Promise<void> {
+  let ended = false;
+  void proc.exit.then(() => { ended = true; });
+  const deadline = Date.now() + limitMs;
+  while (!pattern.test(proc.output())) {
+    if (ended) throw new Error(`the process ended before it printed ${pattern}:\n${proc.output()}`);
+    if (Date.now() > deadline) throw new Error(`nothing printed matched ${pattern} within ${limitMs} ms:\n${proc.output()}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/** Is this the answer of the server itself? While a hosted demo prepares its data, the warm-up listener
+ *  (api/hosted/warmup.ts) answers GET /api/health with 200 too, saying "starting". */
+export async function isServerHealth(res: Response): Promise<boolean> {
+  if (res.status !== 200) return false;
+  try { return (await res.json() as { starting?: unknown }).starting !== true; } catch { return false; }
+}
+
+/** Waits until the server itself answers GET /api/health with 200 (not the warm-up listener). Fails with the process's
+ *  output when it ends first or takes longer than the limit (a seed on a busy machine is slow, so the limit is
+ *  generous). */
 export async function untilListening(proc: Started, base: string, limitMs = 90_000): Promise<void> {
   let ended = false;
   void proc.exit.then(() => { ended = true; });
   const deadline = Date.now() + limitMs;
   while (Date.now() < deadline) {
     if (ended) throw new Error(`the process ended before it listened:\n${proc.output()}`);
-    try { if ((await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(2_000) })).status === 200) return; } catch { /* not listening yet */ }
+    try { if (await isServerHealth(await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(2_000) }))) return; } catch { /* not listening yet */ }
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`no answer from ${base} within ${limitMs} ms:\n${proc.output()}`);

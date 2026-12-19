@@ -182,10 +182,12 @@ export const coachIdSchema = z.string().trim().min(1, 'Enter your Coach ID').max
 /** Six digits from an authenticator app. */
 export const totpCodeSchema = z.string().trim().regex(/^\d{6}$/, 'Enter the six-digit code');
 
-export const onboardingStepSchema = z.object({
-  step: z.enum(['profile', 'goals', 'programme_info', 'how_it_works', 'consents', 'done']),
-  data: z.record(z.unknown()).optional().default({}),
-});
+/** What a member's profile keeps under preferences (the phone app's quiz answers: activity, fitness level, height and
+ *  lifestyle tags): a small object, at most 2,000 characters as JSON, so nothing kept there can swell the pages that
+ *  show the profile (the member's own, the coach's client page, a draft the assistant writes). An object nested too
+ *  deeply to be written out as JSON at all is refused the same way. */
+const jsonLength = (v: unknown) => { try { return JSON.stringify(v).length; } catch { return Infinity; } };
+export const memberPreferencesSchema = z.record(z.unknown()).refine((v) => jsonLength(v) <= 2000, 'Preferences can take at most 2,000 characters');
 
 export const memberProfileSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
@@ -197,7 +199,7 @@ export const memberProfileSchema = z.object({
   pincode: pincodeSchema.optional(),
   address: z.string().trim().max(400).optional(),
   goals: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
-  preferences: z.record(z.unknown()).optional(),
+  preferences: memberPreferencesSchema.optional(),
   timezone: z.string().max(64).optional(),
 });
 
@@ -216,6 +218,32 @@ export const consentSchema = z.object({
   kind: z.enum(MEMBER_CONSENT_KINDS),
   version: z.string().min(1).max(40),
   granted: z.boolean(),
+});
+
+/* ---------- onboarding ---------- */
+/** Each onboarding step's data, held to the rules of the route that changes the same things later, so that the two
+ *  accept and refuse the same values: the profile and goals steps to PATCH /me/profile's fields, the consents step to
+ *  POST /me/consents. Keys a step does not know are dropped, as PATCH /me/profile drops them. */
+const consentChoice = consentSchema.shape.granted.optional();
+const slideSeen = z.object({ seen: z.boolean().optional() });
+export const onboardingStepDataSchemas = {
+  profile: memberProfileSchema.pick({ name: true, phone: true, gender: true, dateOfBirth: true, city: true, state: true, pincode: true, address: true, timezone: true }),
+  goals: memberProfileSchema.pick({ goals: true, preferences: true }),
+  programme_info: slideSeen,
+  how_it_works: slideSeen,
+  consents: z.object({ healthData: consentChoice, coachSharing: consentChoice, labConsent: consentChoice, marketing: consentChoice, version: consentSchema.shape.version.optional() }),
+  done: z.object({}),
+};
+
+/** POST /me/onboarding: a step and its data, checked by that step's rules (a refusal names the field as data.<field>). */
+export const onboardingStepSchema = z.object({
+  step: z.enum(['profile', 'goals', 'programme_info', 'how_it_works', 'consents', 'done']),
+  data: z.record(z.unknown()).optional().default({}),
+}).transform((v, ctx) => {
+  const r = onboardingStepDataSchemas[v.step].safeParse(v.data);
+  if (r.success) return { step: v.step, data: r.data as Record<string, unknown> };
+  for (const issue of r.error.issues) ctx.addIssue({ ...issue, path: ['data', ...issue.path] });
+  return z.NEVER;
 });
 
 export const checkoutCreateSchema = z.object({ packageId: z.string().min(1), idempotencyKey: z.string().min(8).max(120).optional(), couponCode: z.string().trim().min(3).max(24).optional() });

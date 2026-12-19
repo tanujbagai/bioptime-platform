@@ -1,4 +1,6 @@
 /* Time: stored as ISO 8601 UTC strings; the interfaces convert. India (Asia/Kolkata, +05:30) is the default zone for people. */
+import { isoDateSchema } from '@bioptime/domain';
+
 export const IST_OFFSET_MINUTES = 330;
 
 export function nowIso(): string { return new Date().toISOString(); }
@@ -63,7 +65,10 @@ export function toIstOffsetString(iso: string): string {
   const shifted = new Date(parseIso(iso).getTime() + IST_OFFSET_MINUTES * 60_000);
   return shifted.toISOString().replace('Z', '').slice(0, 19) + '+05:30';
 }
-export function ageFromDob(dob: string, now = nowIso()): number {
+/** Whole years from a date of birth (YYYY-MM-DD) to now. Null for a stored value that is not a real date (one kept
+ *  from before onboarding followed the profile's rules): the pages that show an age show none rather than fail. */
+export function ageFromDob(dob: string, now = nowIso()): number | null {
+  if (!isoDateSchema.safeParse(dob).success) return null;
   const d = parseIso(dob + 'T00:00:00Z');
   const n = parseIso(now);
   let age = n.getUTCFullYear() - d.getUTCFullYear();

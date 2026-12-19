@@ -114,6 +114,18 @@ test('hosted: the data folder is DATA_DIR, else /data when it can be written to,
   assert.equal(plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: '' }).dataDir, DATA, 'an empty DATA_DIR is no DATA_DIR');
 });
 
+test('a space pasted before or after DATA_DIR is not part of the folder (it cannot be seen in a host\'s settings)', () => {
+  const own = path.resolve('/var/lib/bioptime');
+  for (const value of [`${own} `, ` ${own}`, `\t${own}  `, ` ${own}\n`]) {
+    for (const profile of ['hosted', 'desktop']) {
+      const p = plan({ BIOPTIME_PROFILE: profile, DATA_DIR: value }, probes([HOME, '/data'], ['/data']));
+      assert.equal(p.dataDir, own, `${profile} ${JSON.stringify(value)}`);
+      assert.deepEqual(Object.fromEntries(Object.entries(p.set).filter(([k]) => k in dataPaths(''))), dataPaths(own), `${profile} ${JSON.stringify(value)}`);
+    }
+  }
+  assert.equal(plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: ' storage/demo ' }).dataDir, path.join(API, 'storage', 'demo'), 'a relative folder too');
+});
+
 test('hosted: the built-in site is used only when its folder exists and the real website folder is not there', () => {
   const realSite = path.resolve(API, '../../../../drive');
   assert.equal(plan({ BIOPTIME_PROFILE: 'hosted' }).set.WEBSITE_DIR, HOME);

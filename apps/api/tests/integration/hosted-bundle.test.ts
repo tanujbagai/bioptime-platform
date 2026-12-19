@@ -141,12 +141,13 @@ test('a first start that cannot finish ends with a failure and keeps no database
   assert.deepEqual(fs.readdirSync(data), ['hosted-secrets.json']);
   fs.rmSync(noLockdown);
 
-  // the next start seeds again and serves the demo
+  // the next start seeds again and serves the demo (the bundle prepares it on its worker thread, as in the image)
   const { proc, base } = await launchHosted();
   await untilListening(proc, base);
   const opened = await http(base).post('/api/auth/open-preview', { workspace: 'member' });
   assert.equal(opened.status, 200, opened.text);
   assert.equal(await proc.stop(), 0, proc.output());
+  assert.match(proc.output(), /\[bioptime-start\] the data was prepared in \d+\.\d s; meanwhile the port answered \d+ requests? with "starting"/);
   const users = () => rows<{ n: number }>(database, 'SELECT COUNT(*) n FROM users')[0]!.n;
   const seeded = users();
   assert.ok(seeded > 4);
