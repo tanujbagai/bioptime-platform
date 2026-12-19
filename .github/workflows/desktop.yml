@@ -1,0 +1,586 @@
+# The desktop app (apps/desktop): the Windows installer, the two macOS disk images and the Linux smoke test.
+# See docs/DESKTOP.md and .github/CI.md. It runs only when the release workflow calls it, or by hand.
+#
+# Nothing here was ever run on Windows or macOS before it was written: every line that only those runners can try is
+# marked UNTRIED below, with the research it rests on (the desktop research of 19 December 2026, which built and
+# started the same app on Linux and read electron-builder 26.18.0's own code). The Linux job was run in full on a
+# Linux machine first. Each Windows and macOS job ends by installing what it built and starting it once: that is the
+# only real start these builds get before a person downloads them. It does NOT exercise SmartScreen or Gatekeeper (a
+# file built on the same machine carries no download mark).
+#
+# No secret is used anywhere, and the build steps never see a GitHub token: with a token in its environment
+# electron-builder 26 may publish by itself ("If GH_TOKEN or GITHUB_TOKEN is defined - defaults to [{provider:
+# "github"}]", electron-builder's publish documentation), so the build steps unset both variables (nothing here sets
+# them) and every build passes --publish never (the configuration also says publish: null).
+name: Desktop app
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Started by hand, a newer run on the same branch replaces an older one. Called by the release workflow, the group is
+# this run's own (the caller's concurrency decides what is cancelled; a called workflow must never share its caller's
+# group, or the run would wait for itself).
+concurrency:
+  group: desktop-${{ github.workflow == 'Desktop app' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # bash -eo pipefail: a failing command anywhere in a pipeline (including "| tee") fails the step. On Windows this
+    # is Git Bash; the Windows-only checks below say shell: pwsh themselves.
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux unit tests and smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+
+      - name: Name the job log and the download caches
+        run: |
+          # forward slashes on Windows too (D:/a/_temp): Git Bash, PowerShell and Node all read that form
+          temp="$RUNNER_TEMP"
+          if command -v cygpath > /dev/null; then temp=$(cygpath -m "$RUNNER_TEMP"); fi
+          {
+            echo "JOB_LOG=${temp}/desktop-job.log"
+            echo "ELECTRON_ZIPS=${temp}/electron-zips"
+            echo "ELECTRON_BUILDER_CACHE=${temp}/electron-builder-cache"
+          } >> "$GITHUB_ENV"
+
+      # "electron-builder 26.18.0 ignores the ELECTRON_CACHE variable but honours the config key electronDownload.cache
+      # and the ELECTRON_BUILDER_CACHE variable" (research, builder); "without electronDownload.cache every job
+      # re-downloads 120 to 160 MB per target" (research, pitfalls)
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/electron-zips
+            ${{ runner.temp }}/electron-builder-cache
+          key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+
+      - name: Install the workspace packages (api, dashboard, packages/*)
+        run: npm ci --no-audit --no-fund 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Build the portal
+        run: npm run dashboard:build 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Bundle the server
+        run: npm run api:bundle 2>&1 | tee -a "$JOB_LOG"
+
+      # apps/desktop is not a workspace: it has its own lockfile, like apps/mobile. --ignore-scripts: the only install
+      # script among its packages is electron-winstaller's (Squirrel.Windows, not used); the electron package fetches
+      # its binary only when it is first started, and electron-builder downloads its own copy for each system.
+      - name: Install the desktop app's packages
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund 2>&1 | tee -a "$JOB_LOG"
+
+      # The build's default server address: the repository variable, else release-server.txt at the root, else none.
+      # stage.mjs refuses anything but https:// plus a host name. It is compiled into the app, so it is never a secret.
+      - name: Stage the payload
+        working-directory: apps/desktop
+        env:
+          BIOPTIME_API_BASE: ${{ vars.BIOPTIME_API_BASE }}
+        run: npm run stage 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Unit tests
+        working-directory: apps/desktop
+        run: npm test 2>&1 | tee -a "$JOB_LOG"
+
+      # Builds the Linux folder target with the debugger fuse left on (Playwright attaches through it; "Keep a separate
+      # smoke-test build with that one fuse on and never ship it", research, pitfalls), then starts it under xvfb-run
+      # with --no-sandbox ("the hosted image lists the same xvfb package", research, linuxSmokeTest). The script also
+      # builds and starts the app with every fuse as shipped. It removes GH_TOKEN and GITHUB_TOKEN for electron-builder.
+      - name: Smoke test
+        working-directory: apps/desktop
+        env:
+          BIOPTIME_ELECTRON_CACHE: ${{ runner.temp }}/electron-zips
+        run: npm run smoke 2>&1 | tee -a "$JOB_LOG"
+
+      # the only thing this job uploads
+      - name: Upload the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bioptime-desktop-smoke-screenshot-${{ github.run_number }}
+          path: apps/desktop/dist/smoke/screenshot.png
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      # the cause of a failure, readable through the checks API without downloading the logs
+      - name: Show the end of the job log
+        if: failure()
+        run: |
+          if [ -f "$JOB_LOG" ]; then
+            body=$(tail -n 80 "$JOB_LOG" | perl -ne 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; chomp; $_ = substr($_, 0, 300); s/%/%25/g; print $_, "%0A";')
+            echo "::error title=Desktop app on Linux, last 80 lines of the log::${body}"
+          else
+            echo "::error::the job failed before its log was started"
+          fi
+
+  windows:
+    name: Windows installer
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      # The files are checked out exactly as committed (LF line ends), as on the other two systems, so the installer
+      # carries the same payload byte for byte.
+      - name: Keep line ends as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+
+      - name: Name the job log and the download caches
+        run: |
+          # forward slashes on Windows too (D:/a/_temp): Git Bash, PowerShell and Node all read that form
+          temp="$RUNNER_TEMP"
+          if command -v cygpath > /dev/null; then temp=$(cygpath -m "$RUNNER_TEMP"); fi
+          {
+            echo "JOB_LOG=${temp}/desktop-job.log"
+            echo "ELECTRON_ZIPS=${temp}/electron-zips"
+            echo "ELECTRON_BUILDER_CACHE=${temp}/electron-builder-cache"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/electron-zips
+            ${{ runner.temp }}/electron-builder-cache
+          key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+
+      - name: Install the workspace packages (api, dashboard, packages/*)
+        run: npm ci --no-audit --no-fund 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Build the portal
+        run: npm run dashboard:build 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Bundle the server
+        run: npm run api:bundle 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Install the desktop app's packages
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Stage the payload
+        working-directory: apps/desktop
+        env:
+          BIOPTIME_API_BASE: ${{ vars.BIOPTIME_API_BASE }}
+        run: npm run stage 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Unit tests
+        working-directory: apps/desktop
+        run: npm test 2>&1 | tee -a "$JOB_LOG"
+
+      # UNTRIED on Windows. "A Windows NSIS x64 installer needs no signing configuration; electron-builder simply skips
+      # signing. It must be built on Windows (or with wine)" (research, builder). The cross-build here ran up to the
+      # NSIS step: packaging, the fuses, the icon (seven sizes from 16 to 256 pixels) and the inner archive.
+      - name: Build the installer
+        working-directory: apps/desktop
+        run: |
+          unset GH_TOKEN GITHUB_TOKEN
+          npm run pack:win -- "-c.electronDownload.cache=${ELECTRON_ZIPS}" 2>&1 | tee -a "$JOB_LOG"
+          file=dist/Bioptime-windows-x64-setup.exe
+          if [ ! -f "$file" ]; then
+            echo "::error::$file was not built" | tee -a "$JOB_LOG"
+            ls -la dist | tee -a "$JOB_LOG"
+            exit 1
+          fi
+          {
+            echo "### Windows installer (unsigned)"
+            echo '```'
+            ls -l "$file" | awk '{print $5, $NF}'
+            sha256sum "$file"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Bioptime-windows-x64-setup.exe
+          path: apps/desktop/dist/Bioptime-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+          # a re-run of this job replaces the artifact of the earlier attempt instead of failing on the name
+          overwrite: true
+
+      # UNTRIED: the installed-app check. Install silently, find Bioptime.exe, start it, ask it, close it politely,
+      # and fail unless within twenty seconds no Bioptime.exe remains and nothing listens on the port.
+      # Where it lands: electron-builder 26.18.0 builds this installer with -DAPP_FILENAME=bioptime-desktop and without
+      # INSTALL_MODE_PER_ALL_USERS (read from its own debug output in the cross-build here), and multiUser.nsh puts a
+      # per-user install in $LocalAppData\Programs\${APP_FILENAME}. The search below does not depend on that name.
+      # A silent install does not start the app (installSection.nsh starts it only when not silent, or with
+      # --force-run), so the check starts it. settings.json chooses "This computer" in case the build carries a
+      # default server address (the app would otherwise show that server and start nothing on this computer).
+      - name: Install the app and start it once
+        shell: pwsh
+        working-directory: apps/desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $port = 3817
+          $base = "http://127.0.0.1:$port"
+          function Say([string]$text) { Write-Host $text; Add-Content -LiteralPath $env:JOB_LOG -Value $text }
+          function Fail([string]$text) { Say "::error::installed-app check: $text"; exit 1 }
+          # netstat is on every Windows; a listening line reads "TCP 127.0.0.1:3817 0.0.0.0:0 LISTENING <pid>"
+          function Test-Listening { [bool](netstat -ano -p TCP | Select-String -Pattern ":$port\s+\S+\s+LISTENING") }
+          try {
+            if (Test-Listening) { Fail "port $port is in use before the app was installed" }
+            $setup = Join-Path (Get-Location) 'dist\Bioptime-windows-x64-setup.exe'
+            $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { Fail "the installer ended with code $($install.ExitCode)" }
+            $programs = Join-Path $env:LOCALAPPDATA 'Programs'
+            $found = @(Get-ChildItem -LiteralPath $programs -Recurse -File -Filter 'Bioptime.exe' -ErrorAction SilentlyContinue)
+            if ($found.Count -ne 1) {
+              Get-ChildItem -LiteralPath $programs -ErrorAction SilentlyContinue | Out-String | Write-Host
+              Fail "expected one Bioptime.exe under $programs, found $($found.Count)"
+            }
+            $exe = $found[0].FullName
+            $expected = Join-Path $programs 'bioptime-desktop\Bioptime.exe'
+            if ($exe -ne $expected) { Write-Host "::warning::Bioptime.exe was installed at $exe, not at $expected as electron-builder's NSIS code predicts" }
+            Say "installed: $exe"
+
+            $userData = Join-Path $env:APPDATA 'Bioptime'
+            New-Item -ItemType Directory -Force -Path $userData | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $userData 'settings.json'), '{"mode":"local"}')
+
+            $started = Get-Date
+            $app = Start-Process -FilePath $exe -PassThru
+            $ready = $false
+            while (((Get-Date) - $started).TotalSeconds -lt 120) {
+              try {
+                $answer = Invoke-WebRequest -Uri "$base/api/health" -TimeoutSec 5 -UseBasicParsing
+                $health = $answer.Content | ConvertFrom-Json
+                if ($answer.StatusCode -eq 200 -and $health.ok -eq $true -and -not $health.starting) { $ready = $true; break }
+              } catch { }
+              if ($app.HasExited -and -not (Get-Process -Name 'Bioptime' -ErrorAction SilentlyContinue)) { Fail "Bioptime.exe ended (code $($app.ExitCode)) before its server answered" }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $ready) { Fail "$base/api/health did not answer within two minutes" }
+            Say "$base/api/health answered $([math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s after the start"
+
+            $site = Invoke-WebRequest -Uri "$base/" -TimeoutSec 15 -UseBasicParsing
+            if ($site.Content -notmatch 'All of Bioptime, running here') { Fail "/ is not the built-in site" }
+            $door = Invoke-WebRequest -Uri "$base/login/client" -TimeoutSec 15 -UseBasicParsing
+            Say "/ and /login/client answered $($site.StatusCode) and $($door.StatusCode)"
+            $manifest = Get-Content -Raw -LiteralPath (Join-Path (Split-Path -Parent $exe) 'resources\payload\apps\api\media\exercises\manifest.json') | ConvertFrom-Json
+            $item = $manifest.items[0]
+            $poster = Join-Path $env:RUNNER_TEMP 'poster.jpg'
+            Invoke-WebRequest -Uri "$base/api/public/media/exercises/$($item.poster)" -OutFile $poster -TimeoutSec 15 -UseBasicParsing
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $poster).Hash.ToLowerInvariant()
+            if ($hash -ne $item.posterSha256) { Fail "the poster $($item.poster) does not match the file the app ships" }
+            Say "the exercise poster $($item.poster) is served and matches the manifest"
+
+            # the polite way: taskkill without /F asks the window to close (the processes without a window refuse,
+            # which taskkill reports; its exit code is not used)
+            $closing = Get-Date
+            $said = & cmd.exe /d /c 'taskkill /IM Bioptime.exe 2>&1'
+            Say "taskkill /IM Bioptime.exe: $($said -join ' ')"
+            $gone = $false
+            while (((Get-Date) - $closing).TotalSeconds -lt 20) {
+              if (-not (Get-Process -Name 'Bioptime' -ErrorAction SilentlyContinue) -and -not (Test-Listening)) { $gone = $true; break }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $gone) {
+              $left = @(Get-Process -Name 'Bioptime' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+              Fail "20 s after taskkill: Bioptime.exe processes left: $($left -join ', '); port $port still listening: $(Test-Listening)"
+            }
+            Say "the app and its server ended $([math]::Round(((Get-Date) - $closing).TotalSeconds, 1)) s after taskkill, and nothing listens on port $port"
+          } catch {
+            Fail $_.Exception.Message
+          }
+          exit 0
+
+      - name: Print the app's own log
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($name in @('bioptime.log.1', 'bioptime.log')) {
+            $file = Join-Path $env:APPDATA "Bioptime\$name"
+            if (Test-Path -LiteralPath $file) { Write-Host "--- $file"; Get-Content -LiteralPath $file -Tail 200 } else { Write-Host "no file $file" }
+          }
+
+      - name: Show the end of the job log
+        if: failure()
+        run: |
+          if [ -f "$JOB_LOG" ]; then
+            body=$(tail -n 80 "$JOB_LOG" | perl -ne 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; chomp; $_ = substr($_, 0, 300); s/%/%25/g; print $_, "%0A";')
+            echo "::error title=Desktop app on Windows, last 80 lines of the log::${body}"
+          else
+            echo "::error::the job failed before its log was started"
+          fi
+
+  macos:
+    name: macOS disk images
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      # electron-builder 26.18.0 skips ALL mac signing, the ad-hoc one included, when GITHUB_BASE_REF is set (a
+      # pull-request build: isSignAllowed() in app-builder-lib), and an Apple-chip build without a signature does not
+      # start. No certificate secret exists, so this only lets the ad-hoc signature (identity "-") happen.
+      CSC_FOR_PULL_REQUEST: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+
+      - name: Name the job log and the download caches
+        run: |
+          # forward slashes on Windows too (D:/a/_temp): Git Bash, PowerShell and Node all read that form
+          temp="$RUNNER_TEMP"
+          if command -v cygpath > /dev/null; then temp=$(cygpath -m "$RUNNER_TEMP"); fi
+          {
+            echo "JOB_LOG=${temp}/desktop-job.log"
+            echo "ELECTRON_ZIPS=${temp}/electron-zips"
+            echo "ELECTRON_BUILDER_CACHE=${temp}/electron-builder-cache"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/electron-zips
+            ${{ runner.temp }}/electron-builder-cache
+          key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+
+      - name: Install the workspace packages (api, dashboard, packages/*)
+        run: npm ci --no-audit --no-fund 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Build the portal
+        run: npm run dashboard:build 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Bundle the server
+        run: npm run api:bundle 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Install the desktop app's packages
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Stage the payload
+        working-directory: apps/desktop
+        env:
+          BIOPTIME_API_BASE: ${{ vars.BIOPTIME_API_BASE }}
+        run: npm run stage 2>&1 | tee -a "$JOB_LOG"
+
+      - name: Unit tests
+        working-directory: apps/desktop
+        run: npm test 2>&1 | tee -a "$JOB_LOG"
+
+      # UNTRIED on macOS. One arm64 runner builds both images: "electron-builder only repackages the prebuilt Electron
+      # zip of each architecture and this app has no native modules" (research, runners). "DMG creation with hdiutil
+      # is a known intermittent failure on hosted macOS runners; the image maintainers' advice is retries with backoff"
+      # (research, runners: runner-images issue 7522), and "The hdiutil retry built into electron-builder's dmg-builder
+      # does not fire in 26.18.0" (research, builder), so the whole build is tried up to three times.
+      - name: Build the disk images (up to three attempts)
+        working-directory: apps/desktop
+        run: |
+          unset GH_TOKEN GITHUB_TOKEN
+          built=no
+          for attempt in 1 2 3; do
+            echo "electron-builder for macOS, attempt $attempt of 3" | tee -a "$JOB_LOG"
+            if npm run pack:mac -- "-c.electronDownload.cache=${ELECTRON_ZIPS}" 2>&1 | tee -a "$JOB_LOG"; then
+              built=yes
+              break
+            fi
+            # a disk image the failed attempt left mounted would make the next attempt fail as well
+            for volume in /Volumes/Bioptime*; do
+              if [ -d "$volume" ]; then hdiutil detach -force "$volume" || true; fi
+            done
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 30)); fi
+          done
+          if [ "$built" != yes ]; then
+            echo "::error::electron-builder failed three times" | tee -a "$JOB_LOG"
+            exit 1
+          fi
+          for image in dist/Bioptime-mac-arm64.dmg dist/Bioptime-mac-x64.dmg; do
+            if [ ! -f "$image" ]; then
+              echo "::error::$image was not built" | tee -a "$JOB_LOG"
+              ls -la dist | tee -a "$JOB_LOG"
+              exit 1
+            fi
+          done
+          {
+            echo "### macOS disk images (ad-hoc signed, not notarised)"
+            echo '```'
+            for image in dist/Bioptime-mac-arm64.dmg dist/Bioptime-mac-x64.dmg; do
+              ls -l "$image" | awk '{print $5, $NF}'
+              shasum -a 256 "$image"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # UNTRIED. "Without a certificate electron-builder 26 does not sign a mac build at all. Ad-hoc signing has to be
+      # requested with mac.identity set to a single hyphen" (research, builder): check that it happened, and that each
+      # app holds the processor family its folder says (the x64 app cannot be started natively here, so a mix-up
+      # would otherwise go unnoticed: research, pitfalls).
+      - name: Check the signatures and the processor families
+        working-directory: apps/desktop
+        run: |
+          apps=$(find dist -maxdepth 2 -type d -name '*.app' | sort)
+          if [ "$(printf '%s\n' "$apps" | grep -c '\.app$')" != 2 ]; then
+            echo "::error::expected two apps in dist, found: ${apps}" | tee -a "$JOB_LOG"
+            exit 1
+          fi
+          while IFS= read -r app; do
+            case "$app" in
+              dist/mac-arm64/*) want=arm64 ;;
+              dist/mac/*) want=x86_64 ;;
+              *) echo "::error::unexpected app folder $app" | tee -a "$JOB_LOG"; exit 1 ;;
+            esac
+            codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tee -a "$JOB_LOG"
+            codesign --display --verbose=2 "$app" > "$RUNNER_TEMP/codesign.txt" 2>&1 || true
+            grep -E '^(Identifier|Signature|TeamIdentifier)=' "$RUNNER_TEMP/codesign.txt" | tee -a "$JOB_LOG" || true
+            have=$(lipo -archs "$app/Contents/MacOS/Bioptime")
+            echo "$app: $have" | tee -a "$JOB_LOG"
+            if [ "$have" != "$want" ]; then
+              echo "::error::$app holds $have, expected $want" | tee -a "$JOB_LOG"
+              exit 1
+            fi
+          done <<< "$apps"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Bioptime-mac-arm64.dmg
+          path: apps/desktop/dist/Bioptime-mac-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Bioptime-mac-x64.dmg
+          path: apps/desktop/dist/Bioptime-mac-x64.dmg
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+      # UNTRIED: the installed-app check, for each disk image. Mount it without the Finder window, copy the app out,
+      # start it with open -n, ask it, quit it with SIGTERM (the app then stops its server and ends), and fail unless
+      # within twenty seconds none of its processes remains and nothing listens on the port. The Intel image needs
+      # Rosetta on this Apple-chip runner; when it is missing and cannot be installed, that one start is skipped with a
+      # warning. settings.json chooses "This computer" in case the build carries a default server address.
+      - name: Open each disk image and start the app once
+        working-directory: apps/desktop
+        run: |
+          port=3817
+          base="http://127.0.0.1:${port}"
+          user_data="$HOME/Library/Application Support/Bioptime"
+          say() { echo "$1" | tee -a "$JOB_LOG"; }
+          fail() { say "::error::installed-app check: $1"; exit 1; }
+          listening() { lsof -nP -iTCP:"$port" -sTCP:LISTEN > /dev/null 2>&1; }
+
+          check() {
+            image="$1"
+            want="$2"
+            if [ "$want" = x86_64 ] && ! arch -x86_64 /usr/bin/true > /dev/null 2>&1; then
+              sudo -n softwareupdate --install-rosetta --agree-to-license > "$RUNNER_TEMP/rosetta.log" 2>&1 || true
+              if ! arch -x86_64 /usr/bin/true > /dev/null 2>&1; then
+                echo "::warning::Rosetta is not available on this runner: $image was built and checked, but not started"
+                return 0
+              fi
+            fi
+            mount="$RUNNER_TEMP/mount-$want"
+            copy="$RUNNER_TEMP/installed-$want"
+            rm -rf "$copy"
+            mkdir -p "$mount" "$copy"
+            attached=no
+            for attempt in 1 2 3; do
+              if hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$mount" "$image" > /dev/null; then attached=yes; break; fi
+              sleep 10
+            done
+            [ "$attached" = yes ] || fail "$image could not be mounted"
+            [ -d "$mount/Bioptime.app" ] || fail "$image holds no Bioptime.app"
+            ditto "$mount/Bioptime.app" "$copy/Bioptime.app"
+            hdiutil detach "$mount" > /dev/null || hdiutil detach -force "$mount" > /dev/null || true
+            # the processes name the app by its real path (/private/var, never /var)
+            app="$(cd "$copy" && pwd -P)/Bioptime.app"
+            [ "$(lipo -archs "$app/Contents/MacOS/Bioptime")" = "$want" ] || fail "the app in $image is not $want"
+
+            mkdir -p "$user_data"
+            printf '%s\n' '{"mode":"local"}' > "$user_data/settings.json"
+            if listening; then fail "port $port is in use before the start"; fi
+            started=$(date +%s)
+            open -n "$app" || fail "open -n refused to start the app from $image"
+            ready=no
+            while [ $(( $(date +%s) - started )) -lt 120 ]; do
+              if curl -fsS --max-time 5 "$base/api/health" 2> /dev/null | grep -q '"ok":true'; then ready=yes; break; fi
+              sleep 2
+            done
+            [ "$ready" = yes ] || fail "$base/api/health did not answer within two minutes ($image)"
+            say "$image: health answered $(( $(date +%s) - started )) s after the start"
+
+            curl -fsS --max-time 15 "$base/" -o "$RUNNER_TEMP/home.html" || fail "/ did not answer ($image)"
+            grep -q 'All of Bioptime, running here' "$RUNNER_TEMP/home.html" || fail "/ is not the built-in site ($image)"
+            curl -fsS --max-time 15 "$base/login/client" -o /dev/null || fail "/login/client did not answer ($image)"
+            manifest="$app/Contents/Resources/payload/apps/api/media/exercises/manifest.json"
+            poster=$(node -p 'require(process.argv[1]).items[0].poster' "$manifest")
+            expected=$(node -p 'require(process.argv[1]).items[0].posterSha256' "$manifest")
+            curl -fsS --max-time 15 "$base/api/public/media/exercises/$poster" -o "$RUNNER_TEMP/poster.jpg" || fail "the poster $poster did not answer ($image)"
+            [ "$(shasum -a 256 "$RUNNER_TEMP/poster.jpg" | awk '{print $1}')" = "$expected" ] || fail "the poster $poster does not match the file the app ships ($image)"
+            say "$image: /, /login/client and the poster $poster answered"
+
+            closing=$(date +%s)
+            pkill -TERM -x Bioptime || fail "no process named Bioptime to stop ($image)"
+            gone=no
+            while [ $(( $(date +%s) - closing )) -lt 20 ]; do
+              if ! pgrep -f "$app/" > /dev/null && ! listening; then gone=yes; break; fi
+              sleep 1
+            done
+            if [ "$gone" != yes ]; then
+              pgrep -lf "$app/" || true
+              fail "20 s after SIGTERM, processes of the app are left or port $port still listens ($image)"
+            fi
+            say "$image: the app and its server ended within $(( $(date +%s) - closing )) s of SIGTERM, and nothing listens on port $port"
+          }
+
+          check dist/Bioptime-mac-arm64.dmg arm64
+          check dist/Bioptime-mac-x64.dmg x86_64
+
+      - name: Print the app's own log
+        if: failure()
+        run: |
+          for name in bioptime.log.1 bioptime.log; do
+            file="$HOME/Library/Application Support/Bioptime/$name"
+            if [ -f "$file" ]; then echo "--- $file"; tail -n 200 "$file"; else echo "no file $file"; fi
+          done
+
+      - name: Show the end of the job log
+        if: failure()
+        run: |
+          if [ -f "$JOB_LOG" ]; then
+            body=$(tail -n 80 "$JOB_LOG" | perl -ne 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; chomp; $_ = substr($_, 0, 300); s/%/%25/g; print $_, "%0A";')
+            echo "::error title=Desktop app on macOS, last 80 lines of the log::${body}"
+          else
+            echo "::error::the job failed before its log was started"
+          fi

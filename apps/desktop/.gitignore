@@ -1,0 +1,13 @@
+# The desktop app (apps/desktop): only its source is tracked.
+
+# dependencies (npm ci in this folder; it is not an npm workspace)
+node_modules/
+
+# the server, the portal, the site and the exercise media, copied here by `npm run stage`
+payload/
+
+# written by `npm run stage`: the build's default server address and the commit it was built from
+build-info.json
+
+# what electron-builder writes (installers, unpacked apps) and what the smoke test leaves
+dist/

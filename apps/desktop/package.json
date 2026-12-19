@@ -1,0 +1,23 @@
+{
+  "name": "bioptime-desktop",
+  "productName": "Bioptime",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Bioptime for Windows and macOS: the whole platform in one window, on this computer or from a Bioptime server.",
+  "author": "Bioptime",
+  "main": "main.js",
+  "scripts": {
+    "stage": "node scripts/stage.mjs",
+    "test": "node --test \"test/*.test.js\"",
+    "start": "electron .",
+    "pack:linux": "electron-builder --linux dir --x64 --publish never",
+    "pack:win": "electron-builder --win nsis --x64 --publish never",
+    "pack:mac": "electron-builder --mac dmg --arm64 --x64 --publish never",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.63.0"
+  }
+}
