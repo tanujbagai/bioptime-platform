@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- The payment simulator's page of the built-in site (apps/home), at /checkout/pay?checkout=<id>: the address the API
+     hands out as the checkout page of a simulated payment. Today the portal and the phone app settle a simulated
+     payment in their own screens and send nobody here, so this page is reached by its link only. No money moves.
+     "Pay (simulated)" and "Decline" tell the API how the payment went (POST /api/payments/simulator/complete, with
+     the member's own session), then the page leads back to the member portal. Everything is done by assets/pay.js,
+     so without script the page says so. -->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay for your order · Bioptime</title>
+<meta name="description" content="The payment simulator of this Bioptime demonstration: no money moves.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/brand/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon-180.png">
+<link rel="manifest" href="/portal/manifest.webmanifest">
+<link rel="preload" href="/assets/fonts/BebasNeue-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/assets/fonts/montserrat-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/pay.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="siteHead">
+<div class="wrap">
+<a class="brand" href="/"><img src="/assets/brand/lockup-horizontal-on-black.svg" alt="Bioptime home page" width="176" height="32"></a>
+<nav class="siteNav" aria-label="Site">
+<ul>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+</ul>
+</nav>
+</div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="wrap narrow">
+<div class="card">
+<p class="eyebrow">Payment simulator</p>
+<h1>Pay for your order</h1>
+<p class="notice"><strong>No money moves here.</strong> This page stands in for a payment company's page. It asks for no card and charges nothing: you only choose how the payment should turn out.</p>
+
+<noscript><p class="notice">This page needs JavaScript, which is switched off in this browser. Switch it on and load the page again.</p></noscript>
+
+<div class="amount" id="order" hidden>
+<p class="eyebrow">Amount to pay</p>
+<p class="figure" id="amount"></p>
+<dl class="kv">
+<dt>For</dt><dd id="orderFor"></dd>
+<dt>Order</dt><dd id="orderRef"></dd>
+<dt>Member</dt><dd id="orderMember"></dd>
+<dt id="discountLabel" hidden>Discount</dt><dd id="discount" hidden></dd>
+</dl>
+</div>
+
+<div class="status" id="status" role="status"></div>
+
+<div class="actions" id="choices" hidden>
+<button class="btn btn-primary" type="button" id="pay" disabled data-needs-script>Pay (simulated)</button>
+<button class="btn btn-secondary" type="button" id="decline" disabled data-needs-script>Decline</button>
+</div>
+
+<div class="actions" id="doneActions" hidden></div>
+</div>
+<p class="below" id="below"><a href="/client/program">Back to the member portal</a></p>
+</div>
+</main>
+
+<footer class="siteFoot">
+<div class="wrap">
+<img class="footLogo" src="/assets/brand/lockup-vertical-tagline-on-black.svg" alt="Bioptime. Your wellness, our passion." width="148" height="119" loading="lazy">
+<div>
+<nav aria-label="Footer">
+<ul>
+<li><a href="/">Home</a></li>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+<li><a href="/contact">Contact</a></li>
+<li><a href="/privacy">Privacy</a></li>
+<li><a href="/terms">Terms</a></li>
+</ul>
+</nav>
+<p>This is a demonstration: the people in it are invented and payments are simulated.</p>
+<p>Bioptime offers general wellbeing guidance and coaching, not medical advice.</p>
+</div>
+</div>
+</footer>
+</body>
+</html>

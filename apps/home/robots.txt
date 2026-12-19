@@ -1,0 +1,3 @@
+# A demonstration is not for search engines: nothing here should be listed.
+User-agent: *
+Disallow: /

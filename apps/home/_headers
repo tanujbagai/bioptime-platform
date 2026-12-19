@@ -1,0 +1,7 @@
+# The Bioptime server reads one line of this file: the Content-Security-Policy below. It becomes the policy of every
+# page of this site AND of the portal, so it is exactly the server's own default policy for the portal: everything
+# from this address only, no inline script, and fonts from this address. The server's default for site pages allows
+# fonts from Google only, which would refuse the font files this site serves itself (assets/fonts).
+# Change nothing here without loading the portal under the new line.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'

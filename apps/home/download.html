@@ -1,0 +1,201 @@
+<!doctype html>
+<!-- The downloads page of the built-in site (apps/home), at /download: one button for each file of the latest release,
+     honest notes on installing files that carry no publisher's signature, how to install the portal from the browser,
+     and how to point the phone app at this server. The buttons are plain links to the release's stable addresses, so
+     they work without script; assets/download.js only fills in this server's address, ready to copy. -->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Downloads · Bioptime</title>
+<meta name="description" content="Get the Bioptime app for Android and the desktop apps for Windows and Mac, or install the portal from the browser.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/brand/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon-180.png">
+<link rel="manifest" href="/portal/manifest.webmanifest">
+<link rel="preload" href="/assets/fonts/BebasNeue-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/assets/fonts/montserrat-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/download.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="siteHead">
+<div class="wrap">
+<a class="brand" href="/"><img src="/assets/brand/lockup-horizontal-on-black.svg" alt="Bioptime home page" width="176" height="32"></a>
+<nav class="siteNav" aria-label="Site">
+<ul>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download" aria-current="page">Downloads</a></li>
+</ul>
+</nav>
+</div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="wrap">
+
+<section class="hero">
+<p class="eyebrow">Downloads</p>
+<h1>Bioptime on your devices</h1>
+<p class="lead">One app for Android, and desktop apps for Windows and Mac. Each button fetches the newest release from the project's page on GitHub and opens in a new tab.</p>
+<p class="notice"><strong>If a button answers "Not Found"</strong>, the first release has not been published yet: look at the <a href="https://github.com/tanujbagai/bioptime-platform/releases" target="_blank" rel="noopener noreferrer">releases page</a>, where the files appear as soon as it has been.</p>
+</section>
+
+<section class="section" aria-labelledby="filesTitle">
+<h2 id="filesTitle">The apps</h2>
+<p>None of these files carries a publisher's signature yet, so each system shows a warning the first time. The notes under each button say what to expect and what to press. For Windows and Mac they follow Microsoft's and Apple's own descriptions and have not yet been tried with these files, so what you see may differ a little.</p>
+<div class="grid grid-2">
+
+<article class="card">
+<p class="eyebrow">Android phone or tablet</p>
+<h3>The Bioptime app</h3>
+<p class="muted">One app with all three doors: the member app and the coach and administrator workspaces. Needs Android 7 or later.</p>
+<div class="actions">
+<a class="btn btn-primary" href="https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-android.apk" target="_blank" rel="noopener noreferrer">Download for Android</a>
+</div>
+<p class="fileName">File: Bioptime-android.apk</p>
+<details>
+<summary>How to install it on Android</summary>
+<ol class="steps">
+<li>Open this page on the phone and press the button. If the browser asks whether to keep the file, keep it.</li>
+<li>Open the file when the download ends: the browser offers it, and it is also in the phone's Downloads.</li>
+<li>Android first asks whether this browser may install apps. The setting is called "Install unknown apps": allow it, go back, and press Install. You can switch the setting off again afterwards.</li>
+<li>Open the app, then <a href="#connect">connect it to a server</a>.</li>
+</ol>
+<p class="muted">The phone may also say it does not know this app, because it does not come from the Play Store. That is expected for this file.</p>
+<p class="muted">If the phone already has a Bioptime app and refuses to install this one over it, remove the old app first, then install again. Removing it clears what that app kept on the phone.</p>
+</details>
+</article>
+
+<article class="card">
+<p class="eyebrow">Windows computer</p>
+<h3>Bioptime for Windows</h3>
+<p class="muted">Bioptime in a window of its own. It can show a Bioptime server such as this one, with the same data as the phone app, or run the whole platform on your computer with invented data of its own. Needs Windows 10 or later, 64-bit.</p>
+<div class="actions">
+<a class="btn btn-secondary" href="https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-windows-x64-setup.exe" target="_blank" rel="noopener noreferrer">Download for Windows</a>
+</div>
+<p class="fileName">File: Bioptime-windows-x64-setup.exe</p>
+<details>
+<summary>How to install it on Windows</summary>
+<ol class="steps">
+<li>Open the downloaded file. If the browser warns that the file is not commonly downloaded, choose to keep it.</li>
+<li>Windows shows a blue box headed "Windows protected your PC", because the installer has no publisher's signature. Press "More info", then "Run anyway".</li>
+<li>The installer asks nothing more. When it has finished, open Bioptime from the Start menu if it has not opened by itself.</li>
+</ol>
+<p class="muted">The blue box comes back with every new version.</p>
+<p class="muted">On a computer with Smart App Control switched on (some Windows 11 computers), Windows blocks the installer, and the app each time it starts, and offers no "Run anyway". A work computer may forbid it as well. In both cases use this site in the browser, or <a href="#install">install it from the browser</a>.</p>
+</details>
+</article>
+
+<article class="card">
+<p class="eyebrow">Mac computer</p>
+<h3>Bioptime for Mac</h3>
+<p class="muted">The same desktop app, in two files. To see which one your Mac needs, open the Apple menu and choose "About This Mac": a chip called Apple M1, M2 and so on needs the first file, an Intel processor the second. Needs macOS 13 or later.</p>
+<div class="actions">
+<a class="btn btn-secondary" href="https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-mac-arm64.dmg" target="_blank" rel="noopener noreferrer"><span class="vh">Download for a </span>Mac with Apple chip</a>
+<a class="btn btn-secondary" href="https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-mac-x64.dmg" target="_blank" rel="noopener noreferrer"><span class="vh">Download for a </span>Mac with Intel</a>
+</div>
+<p class="fileName">Files: Bioptime-mac-arm64.dmg and Bioptime-mac-x64.dmg</p>
+<details>
+<summary>How to install it on a Mac</summary>
+<ol class="steps">
+<li>Open the downloaded file and drag Bioptime into Applications.</li>
+<li>Open Bioptime once. macOS refuses, because the app has no publisher's signature that Apple has checked. Close that message, and do not choose to move the app to the Bin.</li>
+<li>Open the Apple menu, then "System Settings", then "Privacy &amp; Security". Scroll down to "Security" and press "Open Anyway" beside the line about Bioptime. The button stays there for about an hour after the refusal.</li>
+<li>Confirm with your password or Touch ID. From then on the app opens like any other.</li>
+</ol>
+<p class="muted">These steps are for macOS 15 and later. On macOS 13 or 14, hold the Control key and click Bioptime in Applications, choose "Open", then press "Open" in the message. Expect the same after each new version you download.</p>
+<p class="muted">If macOS says instead that Bioptime is damaged, or a Mac managed by a company offers no "Open Anyway", there is no simple way round it: use this site in the browser, or <a href="#install">install it from the browser</a>.</p>
+</details>
+</article>
+
+<article class="card">
+<p class="eyebrow">For the careful</p>
+<h3>Check a download</h3>
+<p class="muted">This small text file lists a checksum, a long code, for every file above. If the code your computer works out for a download matches the one in the list, the file arrived unchanged.</p>
+<div class="actions">
+<a class="btn btn-secondary" href="https://github.com/tanujbagai/bioptime-platform/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">Get the checksums</a>
+</div>
+<p class="fileName">File: SHA256SUMS.txt</p>
+<details>
+<summary>How to work out a file's checksum</summary>
+<p class="muted">On Windows, open PowerShell and type <code>Get-FileHash</code>, a space, and the path of the file. On a Mac, open Terminal and type <code>shasum -a 256</code>, a space, and the path of the file. Dragging the file into the window types its path for you.</p>
+</details>
+</article>
+
+</div>
+</section>
+
+<section class="section" id="install" aria-labelledby="installTitle">
+<h2 id="installTitle">Install this site as an app</h2>
+<p>No download needed: the browser can keep Bioptime as an app with its own window and its own icon. It is the same portal, so it still needs this server and a connection.</p>
+<div class="grid grid-2">
+<article class="card">
+<h3>On a computer</h3>
+<p class="muted">In Chrome or Edge, open this site and look for the install button at the right end of the address bar, or open the browser's menu and choose "Install Bioptime". In Chrome the entry sits under "Cast, save and share", in Edge under "Apps". In Safari on a Mac with macOS 14 or later, open the File menu and choose "Add to Dock".</p>
+</article>
+<article class="card">
+<h3>On a phone or tablet</h3>
+<p class="muted">In Chrome on Android, open the menu with the three dots and choose "Add to Home screen", then "Install". In Safari on an iPhone or iPad, press the Share button and choose "Add to Home Screen".</p>
+</article>
+</div>
+<p class="note">The wording differs a little between browser versions. A browser offers to install only from an address that starts with https://, or from this computer's own address.</p>
+</section>
+
+<section class="section" id="connect" aria-labelledby="connectTitle">
+<h2 id="connectTitle">Connect the phone app to this server</h2>
+<p>The Android app finds its server by an address. If it opens with "Service not reached", or you want it to use this server, give it the address of this site.</p>
+<div class="card stack">
+<div class="field" id="addressField" hidden>
+<label class="label" for="serverAddress">This server's address</label>
+<div class="inline">
+<input class="input" id="serverAddress" type="text" readonly value="">
+<button class="btn btn-secondary btn-sm" type="button" id="copyAddress">Copy</button>
+</div>
+<p class="hint" id="copyStatus" role="status"></p>
+</div>
+<p id="addressFallback">The address is the first part of what this browser's address bar shows: from <code>https://</code> (or <code>http://</code>) up to, but not including, the next slash. Nothing after it.</p>
+<div class="notice" id="loopbackNote" hidden>
+<strong class="noticeTitle">A phone cannot use this address</strong>
+<p>It belongs to this computer alone. Give the app the address of a hosted Bioptime server instead: it starts with https://.</p>
+</div>
+<ol class="steps">
+<li>Open the app. On its first screen press "Change the server address (testers)" at the bottom. If the app says "Service not reached", press "Set the server address" instead.</li>
+<li>In the field "Address", type or paste the address above.</li>
+<li>Leave "Preview username" and "Preview password" empty, unless the person who runs this server gave you a preview password.</li>
+<li>Press "Use this address". The app answers with a line that starts "Now using", followed by the address.</li>
+<li>Go back to the first screen and choose your door.</li>
+</ol>
+<p class="muted">Already signed in? Members find the same screen under Profile, Settings, About, "Server (testers)". Coaches and administrators find it under More, Account, "Server (testers)".</p>
+<p class="muted">A server on a free hosting plan goes to sleep when nobody uses it. Waking takes about a minute, and it normally wakes with fresh sample data, which signs everyone out. While it wakes, the app's first screen says "Service not reached" and looks again by itself until the server answers. If you were signed in, the app shows that it is offline and does not look again by itself: wait about a minute and try again. It then goes back to its first screen.</p>
+</div>
+</section>
+
+</div>
+</main>
+
+<footer class="siteFoot">
+<div class="wrap">
+<img class="footLogo" src="/assets/brand/lockup-vertical-tagline-on-black.svg" alt="Bioptime. Your wellness, our passion." width="148" height="119" loading="lazy">
+<div>
+<nav aria-label="Footer">
+<ul>
+<li><a href="/">Home</a></li>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download" aria-current="page">Downloads</a></li>
+<li><a href="/contact">Contact</a></li>
+<li><a href="/privacy">Privacy</a></li>
+<li><a href="/terms">Terms</a></li>
+</ul>
+</nav>
+<p>This is a demonstration: the people in it are invented and payments are simulated.</p>
+<p>Bioptime offers general wellbeing guidance and coaching, not medical advice.</p>
+</div>
+</div>
+</footer>
+</body>
+</html>

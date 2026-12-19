@@ -1,0 +1,5 @@
+# Files in this folder that are not pages. The server reads this list when it starts and answers "not found" for
+# each of them. 404.html is listed so that the address /404 answers as a missing page does; the server still uses
+# the file itself as the body of every "not found" answer.
+README.md
+404.html

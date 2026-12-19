@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- The email confirmation page of the built-in site (apps/home), at /verify. With ?token= from the link it confirms
+     the address at once; without one, or when the link no longer works, it sends a new link. Both go through the API
+     from assets/verify.js, so without script the page says so and the button stays off. -->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Confirm your email · Bioptime</title>
+<meta name="description" content="Confirm the email address of your Bioptime account, or ask for a new link.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/brand/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon-180.png">
+<link rel="manifest" href="/portal/manifest.webmanifest">
+<link rel="preload" href="/assets/fonts/BebasNeue-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/assets/fonts/montserrat-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/verify.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="siteHead">
+<div class="wrap">
+<a class="brand" href="/"><img src="/assets/brand/lockup-horizontal-on-black.svg" alt="Bioptime home page" width="176" height="32"></a>
+<nav class="siteNav" aria-label="Site">
+<ul>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+</ul>
+</nav>
+</div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="wrap narrow">
+<div class="card">
+<p class="eyebrow">Your account</p>
+<h1>Confirm your email</h1>
+<p class="lead" id="intro">The link in the message we sent confirms your address. If it is lost or too old, ask for a new one here.</p>
+
+<noscript><p class="notice">This page needs JavaScript, which is switched off in this browser. Switch it on and load the page again.</p></noscript>
+
+<div class="status" id="status" role="status"></div>
+
+<form class="form" id="resendForm" method="post" novalidate>
+<div class="field">
+<label class="label" for="email">Email address of your account</label>
+<input class="input" id="email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254" required>
+</div>
+<button class="btn btn-primary btn-block" type="submit" id="submit" disabled data-needs-script>Send a new link</button>
+</form>
+
+<div class="actions" id="doneActions" hidden></div>
+</div>
+<p class="below">Not registered yet? <a href="/register">Create a member account</a></p>
+</div>
+</main>
+
+<footer class="siteFoot">
+<div class="wrap">
+<img class="footLogo" src="/assets/brand/lockup-vertical-tagline-on-black.svg" alt="Bioptime. Your wellness, our passion." width="148" height="119" loading="lazy">
+<div>
+<nav aria-label="Footer">
+<ul>
+<li><a href="/">Home</a></li>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+<li><a href="/contact">Contact</a></li>
+<li><a href="/privacy">Privacy</a></li>
+<li><a href="/terms">Terms</a></li>
+</ul>
+</nav>
+<p>This is a demonstration: the people in it are invented and payments are simulated.</p>
+<p>Bioptime offers general wellbeing guidance and coaching, not medical advice.</p>
+</div>
+</div>
+</footer>
+</body>
+</html>

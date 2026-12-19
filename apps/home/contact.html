@@ -1,0 +1,113 @@
+<!doctype html>
+<!-- The contact page of the built-in site (apps/home), at /contact: the enquiry form. It works without script as a
+     plain form post to /api/contact; the server then sends the visitor back to /contact#sent or /contact#error, and
+     the stylesheet shows the matching result (:target). With script, assets/contact.js sends the same fields and
+     shows each problem under its field. -->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contact · Bioptime</title>
+<meta name="description" content="Send a question to the Bioptime team from this demonstration.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/brand/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon-180.png">
+<link rel="manifest" href="/portal/manifest.webmanifest">
+<link rel="preload" href="/assets/fonts/BebasNeue-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/assets/fonts/montserrat-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/contact.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="siteHead">
+<div class="wrap">
+<a class="brand" href="/"><img src="/assets/brand/lockup-horizontal-on-black.svg" alt="Bioptime home page" width="176" height="32"></a>
+<nav class="siteNav" aria-label="Site">
+<ul>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+</ul>
+</nav>
+</div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="wrap narrow">
+<div class="card">
+<p class="eyebrow">Contact</p>
+<h1>Ask a question</h1>
+<p class="lead" id="intro">Your message is kept as an enquiry that an administrator reads in the administrative portal. A demonstration server sends no email, so do not wait for a reply in your inbox.</p>
+
+<div class="notice notice-success result" id="sent" tabindex="-1">
+<strong class="noticeTitle">Your message was received</strong>
+<p>It is kept as an enquiry for the Bioptime team. On a demonstration server no email is sent, so no reply will arrive by email.</p>
+<p><a class="textLink" href="/contact">Write another message</a></p>
+</div>
+<div class="notice notice-error result" id="error" tabindex="-1">
+<strong class="noticeTitle">Your message was not sent</strong>
+<p>Give your name, an email address we can reply to, and a message of at least 10 characters, then send it again.</p>
+</div>
+
+<div class="status" id="status" role="status"></div>
+
+<form class="form" id="contactForm" method="post" action="/api/contact" novalidate>
+<div class="field">
+<label class="label" for="name">Your name</label>
+<input class="input" id="name" name="name" type="text" autocomplete="name" maxlength="80" required>
+</div>
+<div class="field">
+<label class="label" for="email">Email address</label>
+<input class="input" id="email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="120" required>
+</div>
+<div class="field">
+<label class="label" for="topic">What is it about?</label>
+<select class="select" id="topic" name="topic">
+<option>General question</option>
+<option>The app</option>
+<option>Programmes and coaching</option>
+<option>Blood tests and bookings</option>
+<option>Privacy and my data</option>
+<option>Press and partnerships</option>
+</select>
+</div>
+<div class="field">
+<label class="label" for="message">Your message</label>
+<textarea class="textarea" id="message" name="message" maxlength="3000" required aria-describedby="messageHint"></textarea>
+<p class="hint" id="messageHint">Between 10 and 3,000 characters. Please leave out anything about your health: this is a demonstration.</p>
+</div>
+<div class="trap" aria-hidden="true">
+<label for="company_website">Leave this field empty</label>
+<input id="company_website" name="company_website" type="text" tabindex="-1" autocomplete="off">
+</div>
+<button class="btn btn-primary btn-block" type="submit" id="submit">Send the message</button>
+</form>
+</div>
+<p class="below">Looking for the way in? <a href="/login">Sign in</a></p>
+</div>
+</main>
+
+<footer class="siteFoot">
+<div class="wrap">
+<img class="footLogo" src="/assets/brand/lockup-vertical-tagline-on-black.svg" alt="Bioptime. Your wellness, our passion." width="148" height="119" loading="lazy">
+<div>
+<nav aria-label="Footer">
+<ul>
+<li><a href="/">Home</a></li>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+<li><a href="/contact" aria-current="page">Contact</a></li>
+<li><a href="/privacy">Privacy</a></li>
+<li><a href="/terms">Terms</a></li>
+</ul>
+</nav>
+<p>This is a demonstration: the people in it are invented and payments are simulated.</p>
+<p>Bioptime offers general wellbeing guidance and coaching, not medical advice.</p>
+</div>
+</div>
+</footer>
+</body>
+</html>
