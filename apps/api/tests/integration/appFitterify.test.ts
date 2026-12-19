@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { makeApp, client, DEMO_PASSWORDS } from '../helpers.js';
 
 const PLATFORM = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -269,6 +270,144 @@ test('open preview: the client app never opens a session by itself; only the sig
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.equal((r.json.user as { email: string; role: string }).email, PRIYA);
   } finally { await on.app.close(); on.db.close(); }
+});
+
+/* ---------- the open preview in a staff build: the server's list ---------- */
+
+/* A staff build (EXPO_PUBLIC_STAFF_APP=1, the all-in-one app) read only openPreview: true. On a server that opens only
+   some workspaces (the shared link: member and coach) its administrator door asked for a session, was refused and
+   showed "Bioptime did not open", never the sign-in form. The rules are now in lib/openPreview.ts, a plain file run
+   below as it is; lib/auth.tsx and components/openPreview.tsx ask them only behind STAFF_APP, so the client app is
+   word for word what the test above pins. shared-link-lockdown.test.ts runs the same file beside the portal's reading
+   of the list and against the server's answers. */
+type Door = 'member' | 'coach' | 'admin';
+type PreviewRules = {
+  PREVIEW_WORKSPACES: readonly Door[];
+  previewWorkspacesFrom: (config: unknown) => Door[];
+  previewOpens: (config: unknown, workspace: Door) => boolean;
+  previewNarrowed: (config: unknown) => boolean;
+  previewOnStart: (config: unknown, remembered: Door | null) => Door | null;
+  previewAfterSignOut: (config: unknown, was: Door | null) => Door | null;
+  previewForgets: (config: unknown, was: Door | null) => boolean;
+  previewWaitsForChoice: (config: unknown, remembered: Door | null) => boolean;
+  previewTakesFlows: (config: unknown, remembered: Door | null) => boolean;
+};
+/** The app's rule file, loaded as it is: a computed specifier keeps it out of the API's typecheck. */
+const previewRules = async () => await import(pathToFileURL(path.join(SRC, 'lib/openPreview.ts')).href) as PreviewRules;
+/** A question to one of those rules (or its definition). */
+const RULE_CALL = /\bpreview(?:WorkspacesFrom|Opens|Narrowed|OnStart|AfterSignOut|Forgets|WaitsForChoice|TakesFlows)\(/;
+const ruleCalls = (s: string) => (s.match(new RegExp(RULE_CALL, 'g')) ?? []).length;
+
+test('open preview, a staff build: the server\'s list is read only behind STAFF_APP; a workspace it does not list keeps its sign-in form and is never asked for by itself', () => {
+  const auth = source('lib/auth.tsx');
+  const door = source('components/openPreview.tsx');
+  const rules = source('lib/openPreview.ts');
+  const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+  /** Every part is there, each after the one before. */
+  const inOrder = (s: string, parts: string[], what: string) => { let at = -1; for (const p of parts) { const next = s.indexOf(p, at + 1); assert.ok(next > at, `${what}: ${p}`); at = next; } };
+  // the rule file is plain (nothing imported), so it runs in the tests as it is; only lib/auth and the door ask it
+  assert.doesNotMatch(code(rules), /\bimport\b|\brequire\b|process\.env/);
+  assert.deepEqual(codeFiles(SRC).filter((f) => RULE_CALL.test(code(fs.readFileSync(f, 'utf8')))).map(rel).sort(), ['components/openPreview.tsx', 'lib/auth.tsx', 'lib/openPreview.ts']);
+  assert.ok(auth.includes("import { previewAfterSignOut, previewForgets, previewOnStart } from './openPreview';"));
+  assert.ok(door.includes("import { previewNarrowed, previewOpens, previewTakesFlows, previewWaitsForChoice } from '@/lib/openPreview';"));
+
+  // lib/auth, a cold start or a session the server ended: inside the staff-only branch the rule names the workspace, or
+  // none, and only a named one is asked for
+  const body = (from: string, to: string) => { const a = auth.indexOf(from); assert.ok(a >= 0, from); return auth.slice(a, auth.indexOf(to, a)); };
+  const nobody = body('const nobodySignedIn = useCallback(', '}, [openPreview, setUser]);');
+  inOrder(nobody, ['if (STAFF_APP && c?.openPreview) {', 'const workspace = previewOnStart(c, lastWorkspaceRef.current);', 'if (workspace) {', 'try { await openPreview(workspace); return; }', 'setUser(null);'], 'nobodySignedIn');
+  // a chosen sign-out: a fresh session only where the rule names one; otherwise the plain sign-out, and on a server
+  // that opens only some workspaces the door that was left is forgotten, so the chooser comes next
+  const out = body('const signOut = useCallback(', '}, [setUser, openPreview]);');
+  inOrder(out, ['if (STAFF_APP && configRef.current?.openPreview) {', 'const at = was ? WORKSPACE_OF_ROLE[was.role] : null;', 'const again = previewAfterSignOut(configRef.current, at);', 'if (again) {', 'try { return await openPreview(again); }',
+    '} else if (previewForgets(configRef.current, at)) {', 'setLastWorkspace(null); lastWorkspaceRef.current = null;', 'void forgetWorkspace();', 'setChosenSignOut(true);', 'setUser(null);', 'return null;'], 'signOut');
+  assert.ok(auth.includes('try { await AsyncStorage.removeItem(WORKSPACE_KEY); } catch {'));
+  // each rule is asked once in lib/auth: the two places above and nowhere else
+  for (const name of ['previewOnStart', 'previewAfterSignOut', 'previewForgets']) assert.equal(count(code(auth), new RegExp(`\\b${name}\\(`, 'g')), 1, name);
+  assert.equal(ruleCalls(code(auth)), 3);
+  // the server's "not this workspace" is read like its 404 (the settings again, no reason shown) by a staff build only
+  assert.ok(auth.includes("return e instanceof ApiError && (e.status === 404 || (STAFF_APP && e.code === 'OPEN_PREVIEW_WORKSPACE_OFF'));"));
+  assert.ok(auth.includes('if (previewWithdrawn(e)) { try { await readConfig(); } catch {'));
+
+  // the door: the pinned staff switch first, then the list. Every output goes by `opens`, so a workspace that is not
+  // listed gives what a server without the preview gives: no request, no "Opening Bioptime", no "did not open"
+  const hook = door.slice(door.indexOf('export function usePreviewDoor('), door.indexOf('export type PreviewOffer'));
+  inOrder(hook, ['const on = STAFF_APP && !!config?.openPreview;', 'const opens = on && previewOpens(config, workspace);', 'const choose = opens && !user && previewWaitsForChoice(config, lastWorkspace);',
+    'catch (e) { setError(previewWithdrawn(e) ? null : openPreviewFailure(e)); }', 'if (!ready || !opens || choose || user || tried.current) return;',
+    'const waiting = opens && !choose && !user && (busy || (!tried.current && !previewError));', 'const failed = ready && opens && !choose && !user && !waiting;',
+    'home: opens && user ? homeFor(user.role) : ready && choose ? CHOOSER : null,', 'opening: !ready || waiting,'], 'usePreviewDoor');
+  assert.equal(count(code(hook), /\bon\b/g), 2, 'after its definition the bare switch is read once, for `opens`');
+  // the client app's card and the flows around the sign-in: the client's lines are as they were, the staff rule beside them
+  inOrder(door, ["try { await openPreview('member'); return true; }", "if (STAFF_APP && !previewOpens(config, 'member')) return { offer: false, busy, error, open };", 'return { offer: ready && !!config?.openPreview && !user, busy, error, open };'], 'usePreviewOffer');
+  inOrder(door, ['if (!STAFF_APP) return { to: arrived.current && user ? homeFor(user.role) : null, wait: false };', 'if (!previewTakesFlows(config, lastWorkspace)) return { to: null, wait: false };',
+    'return { to: user ? homeFor(user.role) : WORKSPACE_SIGN_IN.member, wait: false };'], 'usePreviewAway');
+  // the "did not open" screen of a server that opens only some workspaces keeps the chooser within reach
+  assert.ok(door.includes('{STAFF_APP && previewNarrowed(config) ? <Link href={CHOOSER} replace style={{ color: colors.accentText }}>Not you? Choose another sign-in</Link> : null}'));
+  // those five questions are all the door file asks, each behind the staff switch (`on`, `opens`, STAFF_APP, or after
+  // the client app's return)
+  assert.equal(ruleCalls(code(door)), 5);
+
+  // the screens that draw the door go by its outputs alone, so an unlisted workspace falls through to the form with
+  // the password and, for an administrator, the authenticator code
+  inOrder(source('components/workspaceSignIn.tsx'), ['const door = usePreviewDoor(workspace);', 'if (door.home) return <Redirect href={door.home} />;', 'if (door.opening) return <OpeningPreview announce={door.announce} />;',
+    'if (door.failed) return <PreviewDoorScreen door={door} />;', '<Field label="Password">', '<Field label="Authenticator code"'], 'workspaceSignIn');
+  inOrder(source('app/(auth)/sign-in.tsx'), ["const door = usePreviewDoor('member');", 'if (STAFF_APP) {\n    if (door.home) return <Redirect href={door.home as never} />;', 'if (away.to && !verified) return <Redirect href={away.to as never} />;'], 'sign-in');
+  // the chooser remembers the door before it opens it, and the two sign-outs go where the rules expect. Remembering
+  // sets the choice at once, before anything is awaited, so the door that the same tap opens already knows it (it
+  // would otherwise lead straight back to the chooser on a server that opens only some workspaces)
+  assert.ok(source('app/(auth)/choose.tsx').includes('const pick = (workspace: Workspace) => { void rememberWorkspace(workspace); router.push(WORKSPACE_SIGN_IN[workspace]); };'));
+  inOrder(auth, ['const rememberWorkspace = useCallback(async (workspace: Workspace) => {', 'if (!STAFF_APP) return;', 'setLastWorkspace(workspace);', 'try { await AsyncStorage.setItem(WORKSPACE_KEY, workspace); }'], 'rememberWorkspace');
+  assert.doesNotMatch(auth.slice(auth.indexOf('const rememberWorkspace = useCallback('), auth.indexOf('setLastWorkspace(workspace);')), /\bawait\b/);
+  assert.ok(source('components/workspaceMore.tsx').includes('void signOut().then((next) => router.replace(next ? homeFor(next.role) : CHOOSER));'));
+  assert.ok(source('screens/profile/Settings.tsx').includes("void signOut().then((next) => router.replace(next ? homeFor(next.role) : '/(auth)/sign-in'));"));
+});
+
+test('open preview, a staff build: the rules state by state (no list, the shared link\'s list, a member who keeps the sign-in, an empty list; each remembered sign-in)', async () => {
+  const r = await previewRules();
+  const doors: Door[] = ['member', 'coach', 'admin'];
+  assert.deepEqual([...r.PREVIEW_WORKSPACES], doors);
+  const remembered: Array<Door | null> = [null, 'member', 'coach', 'admin'];
+  /** One row per remembered sign-in (none, member, coach, admin). */
+  const rows = <T>(fn: (at: Door | null) => T) => remembered.map(fn);
+  const state = (c: unknown) => ({
+    opens: doors.filter((w) => r.previewOpens(c, w)), narrowed: r.previewNarrowed(c),
+    start: rows((at) => r.previewOnStart(c, at)), signOut: rows((at) => r.previewAfterSignOut(c, at)), forgets: rows((at) => r.previewForgets(c, at)),
+    // what the door of a workspace does with nobody signed in: the form, the chooser, or the session opened by itself
+    door: doors.map((w) => rows((at) => !r.previewOpens(c, w) ? 'form' : r.previewWaitsForChoice(c, at) ? 'chooser' : 'opens')),
+    flows: rows((at) => r.previewTakesFlows(c, at)),
+  });
+  const NO = [false, false, false, false], NONE = [null, null, null, null], FORM = ['form', 'form', 'form', 'form'], OPENS = ['opens', 'opens', 'opens', 'opens'];
+
+  // no open preview: as ever, the forms, and nothing asked for
+  const off = { opens: [], narrowed: false, start: NONE, signOut: NONE, forgets: NO, door: [FORM, FORM, FORM], flows: NO };
+  for (const c of [{ demo: true }, null, undefined, { openPreview: false, openPreviewWorkspaces: ['member'] }]) assert.deepEqual(state(c), off, JSON.stringify(c));
+
+  // every workspace opens (no list from an older server, or all three listed): the earlier behaviour, unchanged
+  const all = { opens: doors, narrowed: false, start: ['member', 'member', 'coach', 'admin'], signOut: ['member', 'member', 'coach', 'admin'], forgets: NO, door: [OPENS, OPENS, OPENS], flows: [true, true, true, true] };
+  for (const c of [{ openPreview: true }, { openPreview: true, openPreviewWorkspaces: ['member', 'coach', 'admin'] }, { openPreview: true, openPreviewWorkspaces: ['admin', 'member', 'coach', 'owner'] }]) assert.deepEqual(state(c), all, JSON.stringify(c));
+
+  // the shared link (member and coach): the chooser before any choice; the member and coach doors open once chosen and
+  // open again at a later start; the administrator's is the form, never asked for; every sign-out is a plain one, and
+  // leaving the member or coach workspace forgets the door (the chooser next) while the administrator's stays remembered
+  assert.deepEqual(state({ openPreview: true, openPreviewWorkspaces: ['member', 'coach'] }), {
+    opens: ['member', 'coach'], narrowed: true,
+    start: [null, 'member', 'coach', null], signOut: NONE, forgets: [false, true, true, false],
+    door: [['chooser', 'opens', 'opens', 'opens'], ['chooser', 'opens', 'opens', 'opens'], FORM],
+    flows: [true, true, true, false], // someone at the administrator's sign-in resets a password on the form
+  });
+
+  // the member keeps the sign-in (coach and admin listed): the member form, with its flows; the other two as above
+  assert.deepEqual(state({ openPreview: true, openPreviewWorkspaces: ['coach', 'admin'] }), {
+    opens: ['coach', 'admin'], narrowed: true,
+    start: [null, null, 'coach', 'admin'], signOut: NONE, forgets: [false, false, true, true],
+    door: [FORM, ['chooser', 'opens', 'opens', 'opens'], ['chooser', 'opens', 'opens', 'opens']],
+    flows: NO,
+  });
+
+  // an empty list, or something that is not a list: every workspace keeps its sign-in, exactly as without the preview
+  for (const list of [[], 'member', null, 7, { 0: 'member' }, ['owner', 'client']]) {
+    assert.deepEqual(state({ openPreview: true, openPreviewWorkspaces: list }), { ...off, narrowed: true }, JSON.stringify(list));
+  }
 });
 
 /* ---------- words that stay ---------- */

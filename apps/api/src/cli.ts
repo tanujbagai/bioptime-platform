@@ -5,7 +5,7 @@ import { loadConfig, PLATFORM_ROOT } from './config.js';
 import { Db } from './db/db.js';
 import { systemCtx } from './context.js';
 import { createServices } from './services.js';
-import { seedDemo } from './seed/seed.js';
+import { SEED_CONFIG, migrateAndSeed, resetDemo } from './seed/run.js';
 import { createPrivilegedUser, getUserByEmail, inviteOwner } from './auth/service.js';
 import { buildApp, API_VERSION } from './http/app.js';
 import { buildOpenApi } from './http/openapi.js';
@@ -15,7 +15,7 @@ const [, , command, ...args] = process.argv;
 const flag = (name: string): string | undefined => { const i = args.indexOf(`--${name}`); return i === -1 ? undefined : args[i + 1]; };
 
 async function main(): Promise<void> {
-  const config = loadConfig(command === 'reset-demo' || command === 'seed' ? { LABSTACK_STANDIN_SPEED: 'manual', JOBS_ENABLED: 'false' } : {});
+  const config = loadConfig(command === 'reset-demo' || command === 'seed' ? SEED_CONFIG : {});
   switch (command) {
     case 'migrate': {
       const db = new Db(config.databasePath);
@@ -26,23 +26,12 @@ async function main(): Promise<void> {
     }
     case 'seed': {
       if (!config.isDemo && !flag('force')) throw new Error('seed is for demo mode; set BIOPTIME_MODE=demo or pass --force in development');
-      const db = new Db(config.databasePath);
-      db.migrate();
-      const services = createServices(config, db);
-      const summary = await seedDemo(systemCtx(db, config), services);
-      console.log(JSON.stringify(summary, null, 1));
-      db.close();
+      console.log(JSON.stringify(await migrateAndSeed(config), null, 1));
       return;
     }
     case 'reset-demo': {
-      if (!config.isDemo) throw new Error('reset-demo refuses to run outside demo mode');
-      for (const suffix of ['', '-wal', '-shm']) { const p = config.databasePath + suffix; if (fs.existsSync(p)) fs.unlinkSync(p); }
-      const db = new Db(config.databasePath);
-      db.migrate();
-      const services = createServices(config, db);
-      const summary = await seedDemo(systemCtx(db, config), services);
-      console.log(JSON.stringify(summary, null, 1));
-      db.close();
+      // the same steps as the first start of the hosted and desktop entry point (api/seed/run.ts)
+      console.log(JSON.stringify(await resetDemo(config), null, 1));
       return;
     }
     case 'create-admin': {

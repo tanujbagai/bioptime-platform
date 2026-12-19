@@ -7,6 +7,18 @@
 <meta name="theme-color" content="#0F172A" />
 <title>Bioptime</title>
 <link rel="icon" href="/portal/favicon.ico" sizes="any" />
+<!-- Installable from the browser. The manifest and its icons are files of public/, so they are served under /portal/
+     and the links below carry that base by hand, as the favicon link does. The installed app starts at /login and its
+     scope is the whole site, because every page lives outside /portal/. There is no service worker: Chromium installs
+     without one, and a worker under /portal/ could not control the pages. The icons are the owner's brand kit files
+     (the symbol on black), copied byte for byte: never redraw or recolour them. On an iPhone the status bar stays
+     black and the page starts below it: the shell has no safe-area padding, so it must not be drawn under it. -->
+<link rel="manifest" href="/portal/manifest.webmanifest" />
+<link rel="apple-touch-icon" sizes="180x180" href="/portal/icons/apple-touch-icon.png" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Bioptime" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
 </head>
 <body>
 <div id="root"></div>
