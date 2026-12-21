@@ -89,6 +89,22 @@ async function send(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: s
   }
 }
 
+/** Ends a session this device does not keep (a staff build's open-preview answer that came after something changed on
+ *  the device: lib/auth openPreview): POST /auth/logout to `at`, the address the request went to, with that session's
+ *  own token. The device's session token is never sent, and nothing on the device changes: no cookies (`omit`), no
+ *  handler is told, nothing is stored or cleared. Any failure is ignored: the session then ends on the server when it
+ *  expires. */
+export async function endSessionAt(at: string, sessionToken: string): Promise<void> {
+  const url = `${at}/api/auth/logout`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    await fetch(url, { method: 'POST', headers: { Accept: 'application/json', 'X-Bioptime-Client': CLIENT_HEADER, ...gateHeaders(url), 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` }, body: '{}', credentials: 'omit', signal: ctrl.signal });
+  } catch { /* the server was not reached: the session ends there when it expires */ } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** A refusal: the gate's, something in front of the server, or the server's own (a dead session ends here). */
 async function refused(res: Response, json: unknown, text = ''): Promise<ApiError> {
   const gateRefusal = previewGateRefusal(res, json);

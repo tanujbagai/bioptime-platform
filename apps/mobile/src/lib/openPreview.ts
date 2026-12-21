@@ -12,6 +12,9 @@
    - A server that opens only some (previewNarrowed) leaves the choice of door to the person, as the portal's three
      doors do: before any choice the chooser comes first, and a sign-out from a workspace the preview opens ends at
      the chooser with that choice forgotten. A chosen workspace the preview opens still opens by itself afterwards.
+   - An answer is used only if nothing changed on the device since it was asked (previewRequests): no other door was
+     chosen, nobody signed in, nobody signed out. A later answer is dropped. Two taps of the same door share one
+     request, and so do two taps on Sign out (lib/auth); a door of another workspace sends its own.
    Only a staff build asks any of this (STAFF_APP in lib/config; lib/auth.tsx and components/openPreview.tsx call these
    behind that switch). The client app opens the preview on a tap and reads none of it. The server enforces the list
    whatever the app does (403 OPEN_PREVIEW_WORKSPACE_OFF). */
@@ -85,4 +88,33 @@ export function previewWaitsForChoice(config: unknown, remembered: PreviewWorksp
  *  a sign-in the preview leaves alone resets a password as on a server without the preview. */
 export function previewTakesFlows(config: unknown, remembered: PreviewWorkspace | null): boolean {
   return previewOpens(config, 'member') && previewOpens(config, remembered ?? 'member');
+}
+
+/** A staff build's open-preview requests (lib/auth openPreview), one at a time.
+ *  - ask(): the same workspace while its request is under way gets that request (two taps of one door send one); another
+ *    workspace sends its own, and the earlier request is no longer wanted.
+ *  - drop(): something changed on the device (someone signed in or out, or a door was chosen). The request under way is
+ *    no longer wanted, unless it is for the workspace named: drop(workspace) keeps a request for that same workspace
+ *    (the door chosen; in lib/auth also the workspace a sign-out leaves, which a second tap on Sign out asks for again).
+ *  `send` makes the request and asks `wanted()` once the answer is in, before it keeps anything of it, and when it
+ *  fails: false, and it keeps nothing (no session stored, no door remembered) and fails as dropped. */
+export type PreviewRequests<T> = {
+  ask: (workspace: PreviewWorkspace, send: (wanted: () => boolean) => Promise<T>) => Promise<T>;
+  drop: (keep?: PreviewWorkspace) => void;
+};
+
+export function previewRequests<T>(): PreviewRequests<T> {
+  let current: { workspace: PreviewWorkspace; request: Promise<T>; unwanted: () => void } | null = null;
+  const drop = (keep?: PreviewWorkspace): void => {
+    if (current && current.workspace !== keep) { current.unwanted(); current = null; }
+  };
+  const ask = (workspace: PreviewWorkspace, send: (wanted: () => boolean) => Promise<T>): Promise<T> => {
+    if (current?.workspace === workspace) return current.request;
+    drop(workspace);
+    let wanted = true;
+    const request: Promise<T> = send(() => wanted).finally(() => { if (current?.request === request) current = null; });
+    current = { workspace, request, unwanted: () => { wanted = false; } };
+    return request;
+  };
+  return { ask, drop };
 }

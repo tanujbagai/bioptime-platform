@@ -291,6 +291,7 @@ type PreviewRules = {
   previewForgets: (config: unknown, was: Door | null) => boolean;
   previewWaitsForChoice: (config: unknown, remembered: Door | null) => boolean;
   previewTakesFlows: (config: unknown, remembered: Door | null) => boolean;
+  previewRequests: <T>() => { ask: (workspace: Door, send: (wanted: () => boolean) => Promise<T>) => Promise<T>; drop: (keep?: Door) => void };
 };
 /** The app's rule file, loaded as it is: a computed specifier keeps it out of the API's typecheck. */
 const previewRules = async () => await import(pathToFileURL(path.join(SRC, 'lib/openPreview.ts')).href) as PreviewRules;
@@ -308,7 +309,7 @@ test('open preview, a staff build: the server\'s list is read only behind STAFF_
   // the rule file is plain (nothing imported), so it runs in the tests as it is; only lib/auth and the door ask it
   assert.doesNotMatch(code(rules), /\bimport\b|\brequire\b|process\.env/);
   assert.deepEqual(codeFiles(SRC).filter((f) => RULE_CALL.test(code(fs.readFileSync(f, 'utf8')))).map(rel).sort(), ['components/openPreview.tsx', 'lib/auth.tsx', 'lib/openPreview.ts']);
-  assert.ok(auth.includes("import { previewAfterSignOut, previewForgets, previewOnStart } from './openPreview';"));
+  assert.ok(auth.includes("import { previewAfterSignOut, previewForgets, previewOnStart, previewRequests, type PreviewRequests } from './openPreview';"));
   assert.ok(door.includes("import { previewNarrowed, previewOpens, previewTakesFlows, previewWaitsForChoice } from '@/lib/openPreview';"));
 
   // lib/auth, a cold start or a session the server ended: inside the staff-only branch the rule names the workspace, or
@@ -408,6 +409,295 @@ test('open preview, a staff build: the rules state by state (no list, the shared
   for (const list of [[], 'member', null, 7, { 0: 'member' }, ['owner', 'client']]) {
     assert.deepEqual(state({ openPreview: true, openPreviewWorkspaces: list }), { ...off, narrowed: true }, JSON.stringify(list));
   }
+});
+
+/* A staff build's open-preview answers that come late (review M-APP-01, M-APP-V-01). On the shared link the member
+   door's request was slow; meanwhile the person went back and chose the coach or the administrator door, or the
+   administrator signed in, or signed in and out. The coach door was handed the member's request, and the late member
+   answer replaced whatever was there: the member session was stored, the member door remembered, and the next cold
+   start opened it again. An answer is now used only if nothing changed since it was asked. lib/openPreview
+   previewRequests keeps the requests (run below as it is); lib/auth.tsx drops them on every change, a staff build only. */
+test('open preview, a staff build: an answer is used only if nothing changed since it was asked (another door, a sign-in, a sign-out), in whatever order the answers come', async () => {
+  const r = await previewRules();
+  const doors: Door[] = ['member', 'coach', 'admin'];
+  const settle = () => new Promise<void>((done) => setImmediate(done));
+  /** One device and its server: the requests it sent, the answers still held back, the sessions it kept. */
+  const device = () => {
+    const requests = r.previewRequests<string>();
+    const sent: Door[] = [];
+    const held: Array<{ workspace: Door; answer: () => void }> = [];
+    const kept: Door[] = [];
+    /** What became of each request, read as soon as it is made (as the app's callers do, which await it at once). */
+    const results = new Map<Promise<string>, Promise<string>>();
+    /** A door that opens by itself (lib/auth openPreview): the answer is looked at only when it comes. */
+    const door = (workspace: Door) => {
+      const p = requests.ask(workspace, (wanted) => {
+        sent.push(workspace);
+        return new Promise<string>((resolve, reject) => {
+          held.push({ workspace, answer: () => { if (wanted()) { kept.push(workspace); resolve(`kept ${workspace}`); } else reject(new Error(`dropped ${workspace}`)); } });
+        });
+      });
+      if (!results.has(p)) results.set(p, p.then((v) => v, (e: Error) => e.message));
+      return p;
+    };
+    const outcome = (p: Promise<string>) => results.get(p)!;
+    /** The server answers held requests in this order (for each workspace, the oldest first). */
+    const answer = async (...order: Door[]) => {
+      for (const w of order) { const i = held.findIndex((x) => x.workspace === w); assert.ok(i >= 0, `a request for ${w} is held`); held.splice(i, 1)[0]!.answer(); await settle(); }
+    };
+    return { requests, sent, kept, door, answer, outcome };
+  };
+
+  // nothing changed while it was asked (the person waited, or went back to the chooser and stayed): the answer is used
+  for (const w of doors) {
+    const d = device();
+    const p = d.door(w);
+    await d.answer(w);
+    assert.deepEqual([await d.outcome(p), d.kept, d.sent], [`kept ${w}`, [w], [w]], w);
+  }
+  // two taps of the same door (back to the chooser between them, which remembers that door again): one request
+  {
+    const d = device();
+    const first = d.door('member');
+    d.requests.drop('member');
+    const second = d.door('member');
+    assert.equal(second, first, 'the second tap gets the request under way');
+    await d.answer('member');
+    assert.deepEqual([await d.outcome(first), d.kept, d.sent], ['kept member', ['member'], ['member']]);
+  }
+  // the member door, back, then the coach door before the member answer came (walk A): the coach door sends its own
+  // request and only the coach session is kept, whichever answer comes first
+  for (const order of [['member', 'coach'], ['coach', 'member']] as Door[][]) {
+    const d = device();
+    const member = d.door('member');
+    d.requests.drop('coach'); // the chooser remembers the coach door
+    const coach = d.door('coach');
+    assert.notEqual(coach, member, 'the coach door is not handed the member request');
+    await d.answer(...order);
+    assert.deepEqual([await d.outcome(member), await d.outcome(coach), d.kept, d.sent], ['dropped member', 'kept coach', ['coach'], ['member', 'coach']], order.join(', then '));
+  }
+  // the same with the administrator door, a form on the shared link (walk A): nothing is kept
+  {
+    const d = device();
+    const member = d.door('member');
+    d.requests.drop('admin');
+    await d.answer('member');
+    assert.deepEqual([await d.outcome(member), d.kept, d.sent], ['dropped member', [], ['member']]);
+  }
+  // a door of another workspace reached without the chooser (the form's "wrong workspace" link): the newest door wins
+  {
+    const d = device();
+    const member = d.door('member');
+    const coach = d.door('coach');
+    await d.answer('member', 'coach');
+    assert.deepEqual([await d.outcome(member), await d.outcome(coach), d.kept], ['dropped member', 'kept coach', ['coach']]);
+  }
+  // someone signed in (walk B), signed in and then out (walk E), or signed out before the answer came: nothing is kept
+  for (const changes of [1, 2]) for (const w of doors) {
+    const d = device();
+    const p = d.door(w);
+    for (let i = 0; i < changes; i += 1) d.requests.drop();
+    await d.answer(w);
+    assert.deepEqual([await d.outcome(p), d.kept], [`dropped ${w}`, []], `${w}, ${changes} change(s)`);
+  }
+  // after a drop the same door sends a fresh request; the late answer to the first one is dropped and leaves the fresh
+  // one in place (a third tap still gets it)
+  {
+    const d = device();
+    const first = d.door('member');
+    d.requests.drop('admin'); // the administrator door, then back
+    d.requests.drop('member'); // and the member door again
+    const second = d.door('member');
+    assert.notEqual(second, first);
+    await d.answer('member');
+    assert.equal(d.door('member'), second, 'the fresh request is still the one under way');
+    await d.answer('member');
+    assert.deepEqual([await d.outcome(first), await d.outcome(second), d.kept, d.sent], ['dropped member', 'kept member', ['member'], ['member', 'member']]);
+  }
+  // an answer used or dropped, or a request that failed, is over: the next tap sends a new request
+  {
+    const d = device();
+    const p = d.door('coach'); await d.answer('coach');
+    const q = d.door('coach'); d.requests.drop(); await d.answer('coach');
+    const s = d.door('coach'); await d.answer('coach');
+    assert.deepEqual([await d.outcome(p), await d.outcome(q), await d.outcome(s), d.sent.length], ['kept coach', 'dropped coach', 'kept coach', 3]);
+    const requests = r.previewRequests<string>();
+    await assert.rejects(requests.ask('coach', async () => { throw new Error('no answer'); }), /no answer/);
+    let sent = 0;
+    assert.equal(await requests.ask('coach', async () => { sent += 1; return 'kept coach'; }), 'kept coach');
+    assert.equal(sent, 1, 'the failed request is not handed to the next tap');
+  }
+  // a drop with nothing under way changes nothing
+  { const requests = r.previewRequests<string>(); requests.drop(); requests.drop('member'); assert.equal(await requests.ask('admin', async () => 'kept admin'), 'kept admin'); }
+});
+
+test('open preview, a staff build: lib/auth drops the request under way on every change (a door chosen, a sign-in, a sign-out) and keeps nothing of an answer that came after one; the client app asks as before', () => {
+  const auth = source('lib/auth.tsx');
+  const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+  /** Every part is there, each after the one before. */
+  const inOrder = (s: string, parts: string[], what: string) => { let at = -1; for (const p of parts) { const next = s.indexOf(p, at + 1); assert.ok(next > at, `${what}: ${p}`); at = next; } };
+  const body = (from: string, to: string) => { const a = auth.indexOf(from); assert.ok(a >= 0, from); const b = auth.indexOf(to, a); assert.ok(b > a, to); return auth.slice(a, b); };
+  // the answer is looked at once it is in, and again just before its token is kept (after the saved copies are cleared),
+  // where the server-moved check is. A staff build goes through the rule's requests; the client app sends its one as before
+  const open = body('const openPreview = useCallback((workspace: Workspace): Promise<User> => {', '}, [start, rememberWorkspace, readConfig]);');
+  inOrder(open, ['const request = async (wanted: () => boolean): Promise<User> => {', 'const from = signInServer();', 'let r: Session | null = null;', 'r = await post<Session>(OPEN_PREVIEW_PATH, { workspace });', 'keepPreviewAnswer(wanted);', 'const u = await start(r, from, wanted);', 'void rememberWorkspace(workspace);',
+    'if (STAFF_APP) return (requests.current ??= previewRequests<User>()).ask(workspace, request);', 'opening.current ??= request(() => true).finally(() => { opening.current = null; });', 'return opening.current;'], 'openPreview');
+  const start = body('const start = useCallback(async (r: Session, from: string, wanted: () => boolean = () => true) => {', '}, [setSession]);');
+  inOrder(start, ['await clearCache();', 'keepSessionFrom(from);', 'keepPreviewAnswer(wanted);', 'if (r.session?.token) await setToken(r.session.token);', 'setSession(r.user, r.permissions ?? []);'], 'start');
+  // the check is a staff build's only: the client app keeps its answer as before
+  assert.ok(auth.includes("if (STAFF_APP && !wanted()) throw new ApiError(409, { error: { code: PREVIEW_OVERTAKEN, message: 'Something changed on this device while Bioptime was opening, so nothing was kept. Try again.' } });"));
+  assert.equal(count(code(auth), /\bkeepPreviewAnswer\(/g), 4, 'its definition, the two checks and the failure of a dropped request (the test below)');
+  // every change drops the request under way: a door chosen (a request for that same door stays), a sign-in (each one
+  // ends in setSession: password, Google or Apple, registration, the phone code, a stored session confirmed), a sign-out
+  // (a request for the workspace it leaves stays until it knows whether it asks for the same: the test below)
+  inOrder(auth, ['const setSession = useCallback((u: User, p: string[] = []) => {', 'if (STAFF_APP) requests.current?.drop();', 'setUserState(u);'], 'setSession');
+  inOrder(auth, ['const rememberWorkspace = useCallback(async (workspace: Workspace) => {', 'if (!STAFF_APP) return;', 'requests.current?.drop(workspace);', 'setLastWorkspace(workspace);'], 'rememberWorkspace');
+  const out = body('const signOut = useCallback(', '}, [setUser, openPreview]);');
+  inOrder(out, ['const was = userRef.current;', "if (STAFF_APP) requests.current?.drop(was ? WORKSPACE_OF_ROLE[was.role] : 'member');", "try { await api('POST', '/auth/logout', {}); }", 'if (STAFF_APP) requests.current?.drop();', 'setChosenSignOut(true);'], 'signOut');
+  assert.equal(count(code(auth), /\brequests\.current\b/g), 5, 'the four drops and the one place that asks');
+  // an answer dropped there shows no reason. At the start the change that overtook it decides; a sign-out still ends as
+  // a plain one (the person signed out of is not left on the device without a token), unless someone signed in since:
+  // that session stands, never a plain sign-out over it
+  const nobody = body('const nobodySignedIn = useCallback(', '}, [openPreview, setUser]);');
+  inOrder(nobody, ['if (STAFF_APP && c?.openPreview) {', 'try { await openPreview(workspace); return; }', 'if (previewOvertaken(e)) return;', 'if (!previewWithdrawn(e)) { previewErrorOf.current = workspace; setPreviewError(openPreviewFailure(e)); }', 'setUser(null);'], 'nobodySignedIn');
+  inOrder(out, ['if (STAFF_APP && configRef.current?.openPreview) {', 'try { return await openPreview(again); }', 'if (previewOvertaken(e)) { if (hasToken()) return null; }', 'else if (!previewWithdrawn(e)) { previewErrorOf.current = again; setPreviewError(openPreviewFailure(e)); }', 'setChosenSignOut(true);', 'setUser(null);', 'return null;'], 'signOut');
+  assert.equal(count(code(auth), /\bpreviewOvertaken\(/g), 4, 'its definition, those two and the dropped answer\'s session (the test below)');
+  assert.equal(count(code(auth), /\bhasToken\(/g), 1, 'only there');
+});
+
+/* Repair round 1 of the late answers (the verifier's APP-VF-01, APP-VF-03, APP-VF-04, and a failure found in that round).
+   - Two quick taps on Sign out, on a server that opens all three: the second dropped the fresh session the first had
+     asked for and asked for its own; when the second answer came first, the first sign-out went to the chooser, which
+     read "Signed in as …" over the coach session. A sign-out now keeps a request for the workspace it leaves until it
+     knows whether it asks for the same: then the two share it, as two taps of one door do (one request, as before the
+     first fix); otherwise (a plain sign-out) it is dropped.
+   - A dropped answer's session stayed open on the server (on a server that opens all three, the administrator door's is
+     an owner session). It is now ended there: POST /auth/logout to the server that opened it, with its own token, never
+     the device's (lib/api endSessionAt).
+   - A request dropped while it was asked that then failed (an error, or no answer within 20 s) went on as a failure of
+     its own: the start's request, overtaken by a door that opened its workspace meanwhile, signed that person out of the
+     app (the session stayed stored) and showed "Bioptime did not open". It now fails as dropped.
+   - The reason the start's request failed (one workspace) stopped the door of another workspace from asking at all; the
+     door chosen showed the other workspace's failure. Choosing a door of another workspace now clears it. */
+test('open preview, a staff build: two taps on Sign out share one fresh session; a dropped answer\'s session is ended with its own token; a dropped request that fails signs nobody out; another door asks after a failure', async () => {
+  const auth = source('lib/auth.tsx');
+  const api = source('lib/api.ts');
+  const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+  const inOrder = (s: string, parts: string[], what: string) => { let at = -1; for (const p of parts) { const next = s.indexOf(p, at + 1); assert.ok(next > at, `${what}: ${p}`); at = next; } };
+  const body = (src: string, from: string, to: string) => { const a = src.indexOf(from); assert.ok(a >= 0, from); const b = src.indexOf(to, a); assert.ok(b > a, to); return src.slice(a, b); };
+  const r = await previewRules();
+
+  // two taps on Sign out (APP-VF-01): the first keeps nothing of what was under way but a request for the workspace it
+  // leaves, asks after the old session is ended, and a plain sign-out drops what it kept
+  const out = body(auth, 'const signOut = useCallback(', '}, [setUser, openPreview]);');
+  inOrder(out, ['const was = userRef.current;', "if (STAFF_APP) requests.current?.drop(was ? WORKSPACE_OF_ROLE[was.role] : 'member');", "try { await api('POST', '/auth/logout', {}); }", 'await setToken(null);',
+    'const at = was ? WORKSPACE_OF_ROLE[was.role] : null;', 'const again = previewAfterSignOut(configRef.current, at);', 'try { return await openPreview(again); }', '} else if (previewForgets(configRef.current, at)) {',
+    'if (STAFF_APP) requests.current?.drop();', 'setChosenSignOut(true);', 'setUser(null);', 'return null;'], 'signOut');
+  assert.equal(count(out, /requests\.current\?\.drop\(/g), 2, 'the request kept, and the plain sign-out\'s drop');
+  // the workspace kept is the one the sign-out asks for wherever it asks for one (a server that opens all three);
+  // elsewhere it asks for none and ends plain, which drops it
+  const all = { openPreview: true };
+  for (const at of [null, 'member', 'coach', 'admin'] as Array<Door | null>) assert.equal(r.previewAfterSignOut(all, at), at ?? 'member', String(at));
+  for (const c of [{ openPreview: true, openPreviewWorkspaces: ['member', 'coach'] }, { openPreview: true, openPreviewWorkspaces: [] }, { openPreview: false }]) {
+    for (const at of [null, 'member', 'coach', 'admin'] as Array<Door | null>) assert.equal(r.previewAfterSignOut(c, at), null, JSON.stringify(c));
+  }
+  // the requests as the two sign-outs make them (lib/openPreview, run as it is): one request, both get its session,
+  // whichever comes first; a plain sign-out after it (or a sign-out of another workspace) leaves nothing of it
+  {
+    const requests = r.previewRequests<string>();
+    let sent = 0;
+    let answer: (v: string) => void = () => {};
+    const send = (wanted: () => boolean) => { sent += 1; return new Promise<string>((resolve, reject) => { answer = (v) => (wanted() ? resolve(v) : reject(new Error('dropped'))); }); };
+    requests.drop('coach'); const first = requests.ask('coach', send); // the first tap: logout, then the fresh session
+    requests.drop('coach'); const second = requests.ask('coach', send); // the second tap, before the answer came
+    assert.equal(second, first);
+    answer('kept coach');
+    assert.deepEqual([await first, await second, sent], ['kept coach', 'kept coach', 1]);
+    const third = requests.ask('coach', send); requests.drop(); answer('late coach'); // a plain sign-out after a tap
+    await assert.rejects(third, /dropped/);
+    const fourth = requests.ask('coach', send); requests.drop('member'); answer('late coach'); // leaving another workspace
+    await assert.rejects(fourth, /dropped/);
+  }
+
+  // a dropped answer's session (APP-VF-03): ended on the server it came from, with its own token, a staff build only;
+  // then a request dropped while it was asked fails as dropped, whatever stopped it (the start's and the sign-out's
+  // callers already end quietly on that), so no reason is shown and nobody signed in since is signed out
+  const open = body(auth, 'const openPreview = useCallback((workspace: Workspace): Promise<User> => {', '}, [start, rememberWorkspace, readConfig]);');
+  inOrder(open, ['const from = signInServer();', 'let r: Session | null = null;', 'try {', 'r = await post<Session>(OPEN_PREVIEW_PATH, { workspace });', '} catch (e) {', 'if (previewWithdrawn(e)) { try { await readConfig(); }',
+    'if (STAFF_APP && previewOvertaken(e) && r?.session?.token) void endSessionAt(from, r.session.token);', 'keepPreviewAnswer(wanted);', 'throw e;', 'if (STAFF_APP) return (requests.current ??= previewRequests<User>()).ask(workspace, request);'], 'openPreview');
+  assert.equal(count(code(auth), /\bendSessionAt\(/g), 1);
+  assert.deepEqual(codeFiles(SRC).filter((f) => /\bendSessionAt\(/.test(code(fs.readFileSync(f, 'utf8')))).map(rel).sort(), ['lib/api.ts', 'lib/auth.tsx'], 'defined in lib/api, asked only there');
+  assert.equal(count(code(auth), /\bkeepPreviewAnswer\(/g), 4);
+  inOrder(body(auth, 'const nobodySignedIn = useCallback(', '}, [openPreview, setUser]);'), ['if (previewOvertaken(e)) return;', 'setUser(null);'], 'nobodySignedIn');
+  inOrder(out, ['catch (e) {', 'if (previewOvertaken(e)) { if (hasToken()) return null; }'], 'signOut');
+  // lib/api: that one request, to the address given, with the token given; the device's token, its stored copy, the
+  // handlers and the cookies are never touched, and nothing it meets is shown
+  const end = body(api, 'export async function endSessionAt(at: string, sessionToken: string): Promise<void> {', '\n}\n');
+  inOrder(end, ['const url = `${at}/api/auth/logout`;', "await fetch(url, { method: 'POST', headers: { Accept: 'application/json', 'X-Bioptime-Client': CLIENT_HEADER, ...gateHeaders(url), 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` }, body: '{}', credentials: 'omit', signal: ctrl.signal });",
+    '} catch {', 'clearTimeout(timer);'], 'endSessionAt');
+  assert.doesNotMatch(code(end), /\btoken\b|setToken|loadToken|clearCache|onUnauthorised|onUnreachable|refused\(|send\(|apiBaseSync|throw\b/);
+  // the server: POST /auth/logout with an answer's own token ends that session and no other, whatever the workspace
+  const on = await makeApp({ env: { OPEN_PREVIEW: '1' } });
+  try {
+    const mobile = (token?: string) => ({ 'content-type': 'application/json', 'x-bioptime-client': 'mobile', ...(token ? { authorization: `Bearer ${token}` } : {}) });
+    const opened = async (workspace: Door) => {
+      const res = await on.app.inject({ method: 'POST', url: '/api/auth/open-preview', headers: mobile(), payload: JSON.stringify({ workspace }) });
+      assert.equal(res.statusCode, 200, res.body);
+      return (res.json() as { session: { token: string } }).session.token;
+    };
+    const live = async (token: string) => (await on.app.inject({ method: 'GET', url: '/api/auth/me', headers: mobile(token) })).statusCode;
+    const kept = await opened('member');
+    for (const workspace of ['member', 'coach', 'admin'] as Door[]) {
+      const dropped = await opened(workspace);
+      assert.equal(await live(dropped), 200, workspace);
+      const res = await on.app.inject({ method: 'POST', url: '/api/auth/logout', headers: mobile(dropped), payload: '{}' });
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal(await live(dropped), 401, `${workspace}: the dropped session is over`);
+      assert.equal(await live(kept), 200, `${workspace}: the session kept on the device is not touched`);
+    }
+  } finally { await on.app.close(); on.db.close(); }
+
+  // the reason a workspace did not open by itself (APP-VF-04): each one the app sets names its workspace, and choosing a
+  // door of another workspace clears it before anything is awaited, so the door the same tap opens asks for its own
+  // session; the same door still shows that reason with its button, as before (components/openPreview)
+  assert.ok(auth.includes('const previewErrorOf = useRef<Workspace | null>(null);'));
+  assert.equal(count(code(auth), /setPreviewError\(openPreviewFailure\(/g), 2);
+  assert.equal(count(code(auth), /previewErrorOf\.current = (workspace|again);/g), 2);
+  inOrder(auth, ['previewErrorOf.current = workspace; setPreviewError(openPreviewFailure(e));', 'previewErrorOf.current = again; setPreviewError(openPreviewFailure(e));'], 'each reason with its workspace');
+  inOrder(body(auth, 'const rememberWorkspace = useCallback(async (workspace: Workspace) => {', '}, []);'), ['if (!STAFF_APP) return;', 'requests.current?.drop(workspace);', 'if (workspace !== previewErrorOf.current) setPreviewError(null);', 'setLastWorkspace(workspace);', 'await AsyncStorage.setItem(WORKSPACE_KEY, workspace);'], 'rememberWorkspace');
+  assert.ok(source('components/openPreview.tsx').includes('if (previewError) return; // met by the app a moment ago (on start or sign-out): shown with the button, not tried again at once'));
+});
+
+/* The end of a password reset in a staff build (review M-APP-02). On the shared link the administrator's form has
+   "Forgotten your password?"; once the new password was saved, "Sign in" went to the member sign-in, whose door the open
+   preview opens by itself: the shared member session opened instead of the administrator's form. */
+test('password reset, a staff build: "Sign in" at the end goes back to the sign-in form the reset was started from, never to the member door; the client app goes to its sign-in as before', async () => {
+  const forgot = source('app/(auth)/forgot.tsx');
+  const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
+  const inOrder = (s: string, parts: string[], what: string) => { let at = -1; for (const p of parts) { const next = s.indexOf(p, at + 1); assert.ok(next > at, `${what}: ${p}`); at = next; } };
+  inOrder(forgot, ["import { signInFor, useAuth } from '@/lib/auth';", "import { STAFF_APP } from '@/lib/config';", "import { AuthScreen, goBack } from '@/flow/auth/AuthScreen';", 'const { config, lastWorkspace } = useAuth();',
+    'const signInAgain = () => {', 'if (STAFF_APP) goBack(signInFor(lastWorkspace));', "else router.replace('/(auth)/sign-in');", '<Button title="Sign in" iconRight="arrow-right" onPress={() => leave.go(signInAgain)} />'], 'forgot');
+  // the client sign-in is the client app's way out, and only its own
+  assert.equal(count(code(forgot), /router\.replace\(/g), 1);
+  assert.equal(count(code(forgot), /\/\(auth\)\/sign-in/g), 1);
+  // back is the form under the reset screen (both links to it push it over their form); with none under it, where the
+  // root guard sends a signed-out visitor: the sign-in chosen last on this device, or the chooser
+  assert.ok(source('flow/auth/AuthScreen.tsx').includes('export function goBack(fallback: string = CLIENT_SIGN_IN) {\n  if (router.canGoBack()) router.back();\n  else router.replace(fallback as never);\n}'));
+  assert.ok(source('components/workspaceSignIn.tsx').includes('<Link href="/(auth)/forgot" style={{ color: colors.accentText }}>Forgotten your password?</Link>'));
+  assert.ok(source('app/(auth)/sign-in.tsx').includes('<Link href="/(auth)/forgot" style={[styles.link, styles.reach]}>Forgotten your password?</Link>'));
+  assert.ok(source('app/_layout.tsx').includes('router.replace(signInFor(lastWorkspace));'));
+  // that fallback never opens the member session: where a staff build draws the reset form (the preview does not take
+  // the flows over), the member door it could lead to is a form
+  const r = await previewRules();
+  const lists = [undefined, [], ['member'], ['coach'], ['admin'], ['member', 'coach'], ['member', 'admin'], ['coach', 'admin'], ['member', 'coach', 'admin']];
+  let drawn = 0;
+  for (const list of lists) for (const at of [null, 'member', 'coach', 'admin'] as Array<Door | null>) {
+    const c = list ? { openPreview: true, openPreviewWorkspaces: list } : { openPreview: true };
+    if (r.previewTakesFlows(c, at)) continue; // the reset screen goes to the member sign-in, which opens the session (as before)
+    drawn += 1;
+    if (at === 'member') assert.equal(r.previewOpens(c, 'member'), false, JSON.stringify(c));
+  }
+  assert.ok(drawn > 0);
 });
 
 /* ---------- words that stay ---------- */
