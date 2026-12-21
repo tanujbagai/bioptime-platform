@@ -27,7 +27,7 @@ async function confirmWith(token) {
     if (code === 'TOKEN_USED') {
       dropQuery();
       notice(status, 'info', 'This link has already been used', 'If you opened it before, your address is confirmed and you can sign in. If not, ask for a new link below.');
-      offer(el('a', { class: 'btn btn-secondary', href: '/login/client' }, 'Sign in'));
+      offer(el('a', { class: 'btn btn-secondary', href: SIGN_IN_OF.member }, 'Sign in'));
     } else if (code === 'TOKEN_EXPIRED') {
       dropQuery();
       notice(status, 'error', 'This link has expired', 'A link works for three days. Ask for a new one below.');
@@ -70,13 +70,13 @@ form.addEventListener('submit', async (e) => {
       offer(el('a', { class: 'btn btn-primary', href: `/verify?token=${encodeURIComponent(token)}` }, 'Confirm my email'));
     } else if (sendsNoEmail(cfg)) {
       notice(status, 'info', 'No link for this address', 'This server sends no email; a new link would have appeared here. None did, so either this address is already confirmed or the account is under another spelling.');
-      offer(el('a', { class: 'btn btn-secondary', href: '/login/client' }, 'Sign in'));
+      offer(el('a', { class: 'btn btn-secondary', href: SIGN_IN_OF.member }, 'Sign in'));
     } else {
       notice(status, 'success', 'Check your inbox', typeof answer.message === 'string' ? answer.message : 'If that email has an unverified account, a new link is on its way.');
     }
   } catch (err) {
     if (err instanceof ApiError && err.code === 'VALIDATION_FAILED') { setFieldError(email, 'Enter the email address of your account, like name@example.com.'); focusFirstError(form); }
-    else notice(status, 'error', 'The link was not sent', err instanceof ApiError ? err.message : 'Something went wrong on this page. Load it again and try once more.');
+    else notice(status, 'error', 'No new link yet', err instanceof ApiError ? err.message : 'Something went wrong on this page. Load it again and try once more.');
   } finally {
     busy(button, false);
   }

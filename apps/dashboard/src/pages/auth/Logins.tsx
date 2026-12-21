@@ -10,12 +10,24 @@
    already failed to open it (state.openError), the usual form is shown with the reason. A workspace the server's open
    preview does not open (GET /public/config openPreviewWorkspaces; the shared link opens member and coach only) shows
    its form as always. "Fill in the preview code" (demo mode) is offered only where the server names the helper in its
-   answer (previewCodePath) and does not say demoStaffHelpers: false. */
+   answer (previewCodePath) and does not say demoStaffHelpers: false.
+   The member page with ?account=own (the website's links to "your own account" use it; lib/ownAccount.ts): where the
+   open preview opens the member workspace, the page shows the usual form, and the line under the heading says what it
+   is for, with a link to the shared sample account (in place of the usual line, so the card is no taller), also when
+   the browser holds that sample account, or another account that is not a member's own, already. Then only the form's
+   own sign-in goes on into the workspace (or to `next`); the earlier session is not signed out first, because the
+   sign-in replaces it and a failed one leaves the browser as it was. A member account of the visitor's own that the
+   browser holds goes on at once, as on the plain page, unless the link also carries `next`: then the page that sent the
+   visitor (the payment page's "Sign in as another member") needs another member, so the form is shown over any member
+   account, on every server (with the usual line where the member door asks everyone to sign in). Everywhere else, and
+   on the coach and administrator pages, it changes nothing. A member's `next` leads into the member portal or to a page
+   of the website, never into another workspace or to a sign-in page (lib/ownAccount.ts memberNext). */
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiRequestError } from '../../lib/api';
 import { ROLE_HOME, useAuth, WORKSPACE_TITLE, type User } from '../../lib/auth';
 import { staffHelpersFrom } from '../../lib/openPreview';
+import { memberNext, ownAccountForm } from '../../lib/ownAccount';
 import { Alert, Button, Field, Input, useApi } from '../../ui';
 import { BrandMark3D, BrandScene } from '../../components/BrandMark3D';
 
@@ -27,23 +39,25 @@ const COPY: Record<Variant, { eyebrow: string; title: string; lead: string; lead
   admin: { eyebrow: 'Administration', title: 'Administrative portal', lead: 'Packages, assignments, content, integrations and the audit trail. A second factor is required.', leadOpen: 'Packages, assignments, content, integrations and the audit trail.', workspace: 'admin', roles: ['admin', 'owner'], cta: 'Continue' },
 };
 
-/** The shared frame: brand, a restrained animated backdrop (stilled under reduced motion), the card and the small print. */
-function AuthFrame({ variant, opening = false, children }: { variant: Variant; opening?: boolean; children: React.ReactNode }) {
+/** The shared frame: brand, a restrained animated backdrop (stilled under reduced motion), the card and the small print.
+    The card is the page's main landmark and the small print its footer (both are blocks as before, so nothing moves).
+    lead: the line under the heading, where the page needs another one. */
+function AuthFrame({ variant, opening = false, lead, children }: { variant: Variant; opening?: boolean; lead?: React.ReactNode; children: React.ReactNode }) {
   const c = COPY[variant];
   return <div className={`auth auth-${variant}`}>
     <div className="authBg" aria-hidden="true"><span className="orb orbA" /><span className="orb orbB" /><span className="authGrid" /></div>
     <BrandScene variant="auth" tone={variant} />
-    <div className="authLayout">
+    <main className="authLayout">
     <BrandMark3D className="authMark" hosted />
     <div className="authCard bp-card">
       <img className="authLogo" src="/portal/bioptime-lockup-horizontal-on-dark.svg" alt="Bioptime" />
       <span className="bp-eyebrow bp-eyebrow-accent">{c.eyebrow}</span>
       <h1>{c.title}</h1>
-      <p className="small authLead">{opening ? c.leadOpen ?? c.lead : c.lead}</p>
+      <p className="small authLead">{lead ?? (opening ? c.leadOpen ?? c.lead : c.lead)}</p>
       {children}
     </div>
-    </div>
-    <p className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Support</a></p>
+    </main>
+    <footer className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Support</a></footer>
   </div>;
 }
 
@@ -60,17 +74,27 @@ function LoginPage({ variant }: { variant: Variant }) {
   // one place decides where a signed-in user of the right kind goes: the page they asked for inside their workspace, else its home
   const from = loc.state?.from;
   const next = safeNext(params.get('next'));
+  // ?account=own: the form for an account made on the website even where the open preview opens the member workspace,
+  // unless the browser holds a member account of the visitor's own already and nobody asked for another (lib/ownAccount.ts)
+  const askedOwn = variant === 'client' && params.get('account') === 'own';
+  const own = ownAccountForm(variant, params.get('account'), previewOpens(variant), user, next);
+  // with it, nothing moves on before the server's settings are known, and then only after the form's own sign-in
+  const settling = askedOwn && loading;
+  const signedInByForm = useRef(false);
   useEffect(() => {
+    if (settling || (own && !signedInByForm.current)) return;
     if (!user || !c.roles.includes(user.role)) return;
     const home = ROLE_HOME[user.role];
-    if (next && user.role === 'member') { if (next.startsWith('/client')) nav(next, { replace: true }); else window.location.assign(next); return; }
+    // a member's `next`: inside the member portal, or a page of the website loaded in full; never another workspace
+    const to = next && user.role === 'member' ? memberNext(next, window.location.origin) : null;
+    if (to) { if ('app' in to) nav(to.app, { replace: true }); else window.location.assign(to.page); return; }
     nav(from && from.startsWith(home) ? from : home, { replace: true });
-  }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user, settling]); // eslint-disable-line react-hooks/exhaustive-deps
   const signedInHere = !!user && c.roles.includes(user.role);
   // the guard of a workspace already tried and failed: the form, with its reason, and no second try from here
   const [openErr, setOpenErr] = useState<string>(() => loc.state?.openError ?? '');
   const tried = useRef(false);
-  const opens = previewOpens(variant); // this workspace opens without signing in (the open preview is on and opens it)
+  const opens = previewOpens(variant) && !own; // this workspace opens without signing in (the open preview is on and opens it), unless the form was asked for
   const opening = opens && !openErr && !signedInHere;
   useEffect(() => {
     if (loading || !opening || tried.current) return;
@@ -85,14 +109,17 @@ function LoginPage({ variant }: { variant: Variant }) {
   // the page waits for the session and the server's settings (both asked at once) so that an open preview never shows
   // the form first; then the form as always, or the opening state
   const showOpening = !loading && (opening || (opens && !openErr && signedInHere));
-  return <AuthFrame variant={variant} opening={showOpening}>
+  // with ?account=own, where the member door opens the shared sample account, the line under the heading says what the
+  // form is for and leads to that account through the plain door, keeping `next`
+  const ownLead = own && previewOpens(variant) ? <>This form is for an account you made on this website. To look around without signing in, <a href={`/login/client${next ? `?next=${encodeURIComponent(next)}` : ''}`}>open the shared sample account</a>.</> : undefined;
+  return <AuthFrame variant={variant} opening={showOpening} lead={ownLead}>
     {loading ? <div className="form" aria-busy="true"><p className="muted small" role="status">Checking your session…</p></div>
       : showOpening ? <div className="form" aria-busy="true"><p className="muted" role="status">Opening the {WORKSPACE_TITLE[variant]}…</p></div>
-      : <LoginForm variant={variant} initialError={openErr} />}
+      : <LoginForm variant={variant} initialError={openErr} own={own} onSignedIn={() => { signedInByForm.current = true; }} />}
   </AuthFrame>;
 }
 
-function LoginForm({ variant, initialError = '' }: { variant: Variant; initialError?: string }) {
+function LoginForm({ variant, initialError = '', own = false, onSignedIn }: { variant: Variant; initialError?: string; own?: boolean; onSignedIn?: () => void }) {
   const c = COPY[variant];
   const { setSession } = useAuth();
   const [params] = useSearchParams();
@@ -127,11 +154,12 @@ function LoginForm({ variant, initialError = '' }: { variant: Variant; initialEr
       const id = email.trim();
       const who = variant === 'coach' && id && !id.includes('@') ? { coachId: id } : { email: id };
       const r = await api.post<{ user: User; permissions?: string[] }>('/auth/login', { ...who, password, workspace: c.workspace, ...(needMfa && mfa ? { mfaCode: mfa.trim() } : {}) });
+      onSignedIn?.();
       setSession(r.user, r.permissions ?? []);
     } catch (ex) {
       if (ex instanceof ApiRequestError && ex.code === 'MFA_REQUIRED') { setMfaPreview(typeof (ex.details as any)?.previewCodePath === 'string'); setNeedMfa(true); setErr(''); }
       else if (ex instanceof ApiRequestError && ex.code === 'MFA_ENROLMENT_REQUIRED' && typeof (ex.details as any)?.enrolmentToken === 'string') { setEnrol({ token: (ex.details as any).enrolmentToken, minutes: Number((ex.details as any).expiresInMinutes) || 15, preview: !!(ex.details as any).previewCodePath }); setPassword(''); setErr(''); }
-      else if (ex instanceof ApiRequestError && ex.code === 'WRONG_WORKSPACE') setErr(<>That account does not sign in here. {variant === 'client' ? <>Coaches use the <a href="/login/coach">coach workspace</a>; administrators the <a href="/login/admin">administrative portal</a>.</> : variant === 'coach' ? <>Members use the <a href="/login/client">member sign-in</a>; administrators the <a href="/login/admin">administrative portal</a>.</> : <>Members use the <a href="/login/client">member sign-in</a>; coaches the <a href="/login/coach">coach workspace</a>.</>}</>);
+      else if (ex instanceof ApiRequestError && ex.code === 'WRONG_WORKSPACE') setErr(<>That account does not sign in here. {variant === 'client' ? <>Coaches use the <a href="/login/coach">coach workspace</a>; administrators the <a href="/login/admin">administrative portal</a>.</> : variant === 'coach' ? <>Members use the <a href="/login/client?account=own">member sign-in</a>; administrators the <a href="/login/admin">administrative portal</a>.</> : <>Members use the <a href="/login/client?account=own">member sign-in</a>; coaches the <a href="/login/coach">coach workspace</a>.</>}</>);
       else if (ex instanceof ApiRequestError && ex.code === 'RATE_LIMITED') setErr('Too many attempts. Wait a few minutes and try again; the account is protected, not lost.');
       else if (ex instanceof ApiRequestError && ex.code === 'ACCOUNT_SUSPENDED') setErr(<>This account is suspended. <a href="/contact">Contact support</a>.</>);
       else if (ex instanceof ApiRequestError && ex.code === 'ACCOUNT_CLOSED') setErr(<>This account is closed. <a href="/contact">Contact support</a>.</>);
@@ -155,7 +183,8 @@ function LoginForm({ variant, initialError = '' }: { variant: Variant; initialEr
     {needMfa && demo && staffHelpers && mfaPreview && email.trim().toLowerCase().endsWith('@demo.bioptime.test') && <p className="small"><button type="button" className="linkButton" onClick={fillDemoCode}>Fill in the preview code</button></p>}
     {err && <Alert kind="error">{err}</Alert>}
     <Button variant="primary" size="lg" busy={busy} type="submit">{needMfa ? 'Verify and sign in' : c.cta}</Button>
-    {phoneSignIn && <div className="authLinks"><a href={`/login/client/phone${next ? `?next=${encodeURIComponent(next)}` : ''}`}>Sign in with a phone code</a></div>}
+    {/* not with ?account=own: the phone page goes on with any member session, the shared sample account's too */}
+    {phoneSignIn && !own && <div className="authLinks"><a href={`/login/client/phone${next ? `?next=${encodeURIComponent(next)}` : ''}`}>Sign in with a phone code</a></div>}
     <div className="row between authLinks">
       <a href="/reset-password">Forgotten your password?</a>
       {variant === 'client' ? <a href="/register">Create an account</a> : variant === 'coach' ? <span className="muted">Coach accounts are created by invitation.</span> : <span className="muted">Administrators are provisioned by an owner.</span>}

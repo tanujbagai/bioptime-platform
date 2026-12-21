@@ -22,6 +22,10 @@
 </head>
 <body>
 <div id="root"></div>
+<!-- Without script the portal cannot start, so the page says why instead of staying empty. The server's policy allows
+     inline style (not inline script); the colours and the typeface are the portal's own, from its stylesheet. With
+     script on, a browser reads what the noscript element holds as text, so this main landmark never doubles the app's. -->
+<noscript><main style="margin: 0 auto; padding: 48px 24px; max-width: 40em; font-size: 16px; line-height: 1.5"><h1 style="margin: 0 0 8px; font-size: 24px; line-height: 1.25">The Bioptime portal needs JavaScript</h1><p style="margin: 0">It is switched off in this browser. Switch it on and load the page again.</p></main></noscript>
 <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

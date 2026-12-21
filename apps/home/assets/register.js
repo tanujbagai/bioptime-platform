@@ -2,7 +2,7 @@
    problem under the field it belongs to, and then offers the step that follows: confirming the email address. A
    demonstration server sends no email, so the API hands back the link the message would have carried (demoToken) and
    this page offers it. A friend's code from /register?ref=CODE travels with the form. */
-import { $, ApiError, api, busy, clearFieldErrors, clearNotice, config, el, enable, focusFirstError, notice, opensWithoutSignIn, queryValue, setFieldError, show, showValidation } from './site.js';
+import { $, ApiError, api, busy, clearFieldErrors, clearNotice, config, el, enable, focusFirstError, notice, opensWithoutSignIn, phoneForApi, queryValue, setFieldError, show, showValidation, SIGN_IN_OF } from './site.js';
 
 const form = $('#registerForm');
 const status = $('#status');
@@ -23,7 +23,7 @@ function check() {
   clearFieldErrors(form);
   const name = input.name.value.trim();
   const email = input.email.value.trim();
-  const phone = input.phone.value.trim().replace(/[\s()-]/g, '');
+  const phone = phoneForApi(input.phone.value);
   const password = input.password.value;
   if (name.length < 2) setFieldError(input.name, 'Enter your name.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) setFieldError(input.email, 'Enter an email address, like name@example.com.');
@@ -35,12 +35,12 @@ function check() {
 }
 
 function done(cfg, answer, email) {
-  show(form, false); show($('#intro'), false); show($('#referralNote'), false); show($('#below'), false); clearNotice(status);
+  show(form, false); show($('#intro'), false); show($('#madeUp'), false); show($('#referralNote'), false); show($('#below'), false); clearNotice(status);
   const token = answer.verification && typeof answer.verification.demoToken === 'string' ? answer.verification.demoToken : '';
   const lines = ['This browser is now signed in to it. One step is left: confirming your email address.'];
   if (token) lines.push('This server sends no email, so the button below is the link the message would have carried.');
   else lines.push(`A message with a link is on its way to ${email}. Open the link to confirm the address.`);
-  if (opensWithoutSignIn(cfg, 'member')) lines.push('On this server the member portal usually opens with a shared sample account. This browser uses your own account until you sign out.');
+  if (opensWithoutSignIn(cfg, 'member')) lines.push('On this server the member door opens a shared sample account. Your own account stays open in this browser until you sign out, use another door or go back to a tab with a sample account open. After that, sign in to it again with your password.');
   notice($('#doneNote'), 'success', 'Your account is ready', ...lines);
   const actions = $('#doneActions');
   if (token) actions.append(el('a', { class: 'btn btn-primary', href: `/verify?token=${encodeURIComponent(token)}` }, 'Confirm my email'));
@@ -77,7 +77,7 @@ form.addEventListener('submit', async (e) => {
     });
     if (err instanceof ApiError && err.code === 'EMAIL_IN_USE') {
       setFieldError(input.email, 'An account with this email already exists.');
-      notice(status, 'error', 'This email already has an account', el('p', {}, el('a', { href: '/login/client' }, 'Sign in'), ' or ', el('a', { href: '/reset-password' }, 'reset your password'), '.'));
+      notice(status, 'error', 'This email already has an account', el('p', {}, el('a', { href: SIGN_IN_OF.member }, 'Sign in'), ' or ', el('a', { href: '/reset-password' }, 'reset your password'), '.'));
       input.email.focus();
     } else if (placed) {
       focusFirstError(form);

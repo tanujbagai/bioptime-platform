@@ -40,7 +40,7 @@
 <section class="hero">
 <p class="eyebrow">Sign in</p>
 <h1>Three doors, one Bioptime.</h1>
-<p class="lead">Members, coaches and the Bioptime team each have their own sign-in. Pick yours; the right one for your account is the only one that will let you in.</p>
+<p class="lead">Members, coaches and the Bioptime team each have their own sign-in. Pick yours: an account signs in only through its own door.</p>
 </section>
 
 <div class="status" id="signedIn" role="status"></div>
@@ -50,6 +50,7 @@
 <h2>Members</h2>
 <p class="doorText muted">Your programme, your coach, your blood tests and your progress, in one place.</p>
 <p class="doorHint muted" data-door-hint="member" hidden></p>
+<p class="doorHint muted" data-own-account hidden>Made a member account here? <a href="/login/client?account=own">Sign in to your own account</a></p>
 <a class="btn btn-primary btn-block" href="/login/client">Enter<span class="vh"> as a member</span></a>
 </article>
 <article class="card door">
@@ -65,6 +66,7 @@
 <a class="btn btn-secondary btn-block" href="/login/admin">Enter<span class="vh"> as an administrator</span></a>
 </article>
 </div>
+<noscript><p class="note">The portal behind these doors needs JavaScript, which is switched off in this browser. Switch it on and load the page again.</p></noscript>
 
 <section class="section" aria-labelledby="helpTitle">
 <h2 id="helpTitle">No account yet, or locked out?</h2>

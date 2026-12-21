@@ -82,10 +82,12 @@ async function findOrder() {
   return null;
 }
 
+/* The member sign-in with the form for the member's own account (?account=own: also where the member door opens the
+   shared sample account without signing in), coming back to this page afterwards. */
 function askToSignIn() {
   show(choices, false); show($('#order'), false);
   notice(status, 'info', 'Sign in to pay', 'Sign in as the member who started this order. You come straight back to this page.');
-  offer(el('a', { class: 'btn btn-primary', href: `/login/client?next=${encodeURIComponent(here)}` }, 'Sign in as a member'));
+  offer(el('a', { class: 'btn btn-primary', href: `/login/client?account=own&next=${encodeURIComponent(here)}` }, 'Sign in as a member'));
 }
 
 function failed(err, heading) {
@@ -129,7 +131,7 @@ async function start() {
   if (!me) { askToSignIn(); return; }
   if (me.role !== 'member') {
     notice(status, 'info', 'This order belongs to a member', 'This browser is signed in to a coach or administrator account. Sign in as the member who started the order to pay for it; that replaces the account this browser is signed in to.');
-    offer(el('a', { class: 'btn btn-primary', href: `/login/client?next=${encodeURIComponent(here)}` }, 'Sign in as a member'));
+    offer(el('a', { class: 'btn btn-primary', href: `/login/client?account=own&next=${encodeURIComponent(here)}` }, 'Sign in as a member'));
     return;
   }
   let order;
@@ -145,7 +147,7 @@ async function start() {
   }
   if (!order) {
     notice(status, 'error', 'This order is not on your account', `This browser is signed in as ${me.name}. The order may belong to another account, or the address may be incomplete.`);
-    offer(backButton(null));
+    offer(el('a', { class: 'btn btn-primary', href: `/login/client?account=own&next=${encodeURIComponent(here)}` }, 'Sign in as another member'), backButton(null, false));
     return;
   }
   status.replaceChildren();

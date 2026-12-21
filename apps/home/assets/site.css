@@ -164,10 +164,17 @@ main:focus, [tabindex="-1"]:focus { outline: none; }
 .hint { font-size: 14px; line-height: 20px; color: var(--white-64); }
 /* a problem with one field: white words behind a red bar, so the red stays a signal and the words stay readable */
 .fieldError { padding-left: 10px; border-left: 3px solid var(--red); font-size: 14px; line-height: 20px; font-weight: 700; }
-/* a tick box and its words: the row is 44 px high to the finger without taking more room on the page */
+/* a tick box and its words: the row is 44 px high to the finger without taking more room on the page. The box is drawn
+   here, because the browser's own one is grey: black with the edge of a field, white with a black tick once ticked.
+   Under the system's forced colours the browser draws its own box again, in the system's colours. */
 .check { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; margin: -10px 0; cursor: pointer; }
-.check input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--white); cursor: pointer; }
+.check input { flex: none; width: 24px; height: 24px; margin: 0; appearance: none; -webkit-appearance: none; border: 1px solid var(--white-64); border-radius: 4px; background: var(--black) center / 16px 16px no-repeat; cursor: pointer; }
+.check input:hover { border-color: var(--white); }
+.check input:checked { border-color: var(--white); background-color: var(--white); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23000000' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.8'/%3E%3C/svg%3E"); }
 .check input:focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .check input { appearance: auto; -webkit-appearance: auto; }
+}
 .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
 .inline .input { flex: 1 1 200px; min-width: 0; }
 .inline .btn { flex: none; }

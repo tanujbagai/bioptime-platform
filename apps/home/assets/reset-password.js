@@ -25,7 +25,7 @@ function offer(...links) {
 /** Step one: ask for a link. */
 function showRequest() {
   title.textContent = 'Reset your password';
-  intro.textContent = 'Enter the email address of your account and we will send a link for choosing a new password.';
+  intro.textContent = 'Enter the email address of your account to get a link for choosing a new password.';
   show(intro); show(resetForm, false); show(requestForm); show(remembered);
 }
 
@@ -66,7 +66,7 @@ requestForm.addEventListener('submit', async (e) => {
     }
   } catch (err) {
     if (err instanceof ApiError && err.code === 'VALIDATION_FAILED') { setFieldError(email, 'Enter the email address of your account, like name@example.com.'); focusFirstError(requestForm); }
-    else notice(status, 'error', 'The link was not sent', err instanceof ApiError ? err.message : 'Something went wrong on this page. Load it again and try once more.');
+    else notice(status, 'error', 'No reset link yet', err instanceof ApiError ? err.message : 'Something went wrong on this page. Load it again and try once more.');
   } finally {
     busy(button, false);
   }
@@ -93,7 +93,9 @@ resetForm.addEventListener('submit', async (e) => {
     const workspace = WORKSPACE_OF[user.role];
     const lines = ['Every device that was signed in to this account has been signed out.'];
     if (workspace === 'admin' && user.mfaEnabled === false) lines.push('The administrator sign-in asks you to set up an authenticator app next.');
-    if (workspace && opensWithoutSignIn(cfg, workspace)) lines.push(`On this server the ${WORKSPACE_NAME[workspace]} opens without signing in, as a shared sample account, so you may not be asked for this password here.`);
+    // the member button leads to the form for the member's own account (SIGN_IN_OF), the other doors open as they are
+    if (workspace === 'member' && opensWithoutSignIn(cfg, workspace)) lines.push('On this server the member door opens a shared sample account. To use your own account, sign in with the button below and this password.');
+    else if (workspace && opensWithoutSignIn(cfg, workspace)) lines.push(`On this server the ${WORKSPACE_NAME[workspace]} opens without signing in, as a shared sample account, so you may not be asked for this password here.`);
     show(resetForm, false); show(intro, false);
     notice(status, 'success', 'Your new password is saved', ...lines);
     offer(el('a', { class: 'btn btn-primary', href: SIGN_IN_OF[user.role] || '/login' }, 'Sign in'));

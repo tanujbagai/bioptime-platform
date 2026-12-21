@@ -16,7 +16,7 @@ function check() {
   const email = input.email.value.trim();
   const message = input.message.value.trim();
   if (name.length < 2 || name.length > 80) setFieldError(input.name, 'Please tell us your name.');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) setFieldError(input.email, 'Please enter an email address we can reply to.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) setFieldError(input.email, 'Please enter your email address, like name@example.com.');
   if (message.length < 10 || message.length > 3000) setFieldError(input.message, 'Please write between 10 and 3,000 characters.');
   return { name, email, message };
 }
@@ -31,7 +31,7 @@ function received(demo) {
     input.message.focus();
   });
   notice(status, 'success', 'Your message was received', demo
-    ? 'It is kept as an enquiry that an administrator can read in the administrative portal, under Operations. This demonstration sends no email, so no reply will arrive by email.'
+    ? 'It is kept on this server as an enquiry that only the people who run the server can read. On a free host it may be deleted when the server restarts. This demonstration sends no email, so no reply will arrive by email.'
     : 'Thank you. It has reached the Bioptime team.', again);
 }
 

@@ -74,8 +74,16 @@ export function sendsNoEmail(cfg) {
   return !cfg || cfg.emailDelivered !== true;
 }
 
-/** Where someone signs in, by the kind of account. */
-export const SIGN_IN_OF = { member: '/login/client', coach: '/login/coach', admin: '/login/admin', owner: '/login/admin' };
+/** A mobile number as the API takes it: without the spaces, brackets and dashes people write it with, and without a
+    "(0)" after the country code, the trunk digit dialled only from inside the country (+44 (0)20 is +4420). */
+export function phoneForApi(value) {
+  return String(value).trim().replace(/^(\(?\+\d{1,3}\)?)\s*\(0\)/, '$1').replace(/[\s()-]/g, '');
+}
+
+/** Where someone signs in to their own account, by the kind of account. The member page's ?account=own shows the
+    sign-in form even where the member door opens the shared sample account without signing in; elsewhere the page is
+    the same as without it. The doors themselves stay plain links to the three pages. */
+export const SIGN_IN_OF = { member: '/login/client?account=own', coach: '/login/coach', admin: '/login/admin', owner: '/login/admin' };
 
 /** The readable cookie the server sets beside the session cookie. It holds no secret: it only says a session may exist. */
 export function signedInHint() {
