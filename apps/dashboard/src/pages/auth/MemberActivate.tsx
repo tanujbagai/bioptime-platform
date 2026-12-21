@@ -1,6 +1,9 @@
 /* First-time activation for a member an administrator invited: the link's token is previewed, the member sets a
    password and accepts the policies, a session starts and setup continues in the member portal. The token travels
-   only in request bodies (POST preview and accept), never in an API path. */
+   only in request bodies (POST preview and accept), never in an API path. The card is the page's main landmark and the
+   small print its footer, as on the sign-in page. A link used already leads to the form for the member's own account
+   (?account=own: where the open preview opens the member workspace, the plain member page would open the shared sample
+   account instead). */
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useNavigate } from '../../lib/nav';
@@ -48,14 +51,14 @@ export function MemberActivate() {
   return <div className="auth auth-client">
     <div className="authBg" aria-hidden="true"><span className="orb orbA" /><span className="orb orbB" /><span className="authGrid" /></div>
     <BrandScene variant="auth" tone="client" />
-    <div className="authLayout">
+    <main className="authLayout">
       <BrandMark3D className="authMark" hosted />
       <div className="authCard bp-card">
         <img className="authLogo" src="/portal/bioptime-lockup-horizontal-on-dark.svg" alt="Bioptime" />
         <span className="bp-eyebrow bp-eyebrow-accent">Members</span>
         <h1>Activate your account</h1>
         {!token && <Alert kind="info" title="Activation link needed">Open the activation link from your email again; it keeps working until it expires.</Alert>}
-        {token && preview.error && (code === 'TOKEN_USED' ? <Alert kind="error" title="This link was already used">{preview.error} <a href="/login/client">Sign in</a>.</Alert>
+        {token && preview.error && (code === 'TOKEN_USED' ? <Alert kind="error" title="This link was already used">{preview.error} <a href="/login/client?account=own">Sign in</a>.</Alert>
           : code === 'TOKEN_INVALID' || FINAL.includes(code) ? <Alert kind="error" title="This link cannot be used">{preview.error} <a href="/contact">Contact Bioptime</a>.</Alert>
           : <Alert kind="error" title="The invitation could not be checked">{preview.error} <Button size="sm" variant="tertiary" onClick={() => preview.reload()}>Try again</Button></Alert>)}
         {token && !preview.error && !p && <Skeleton rows={3} />}
@@ -71,7 +74,7 @@ export function MemberActivate() {
           </form>
         </>}
       </div>
-    </div>
-    <p className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Support</a></p>
+    </main>
+    <footer className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Support</a></footer>
   </div>;
 }

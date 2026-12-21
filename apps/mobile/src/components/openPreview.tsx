@@ -10,8 +10,11 @@
      reached with no session asks the server for a session of its workspace (lib/auth openPreview) and goes to that
      workspace's home, showing only "Opening Bioptime…" meanwhile, never the form. When that fails, the screen shows
      the reason and one "Open Bioptime" button instead. A failure the app already met by itself (on start or on
-     sign-out) is shown the same way instead of being tried again at once. Reached with a session, the screen goes to
-     that session's home. Until the app has read the server's settings (useAuth().ready) the screen shows a spinner.
+     sign-out) is shown the same way instead of being tried again at once. Reached with a session of its own workspace,
+     the screen goes to that session's home; with another workspace's session (the chooser keeps its doors while one is
+     on the device) it opens its own workspace, which replaces that session (lib/auth ends it on the server), so a door
+     never leads into the workspace of another. Until the app has read the server's settings (useAuth().ready) the
+     screen shows a spinner.
    - A staff build and the server's list (openPreviewWorkspaces; lib/openPreview holds the rules): all of the above
      holds only for a workspace the preview opens. A workspace the server does not list is treated exactly as on a
      server without the open preview: its screen draws the normal sign-in form (no door, no card, no redirect of the
@@ -28,7 +31,7 @@ import { Text, View } from 'react-native';
 import { ApiError } from '@/lib/api';
 import { CHOOSER, homeFor, openPreviewFailure, previewWithdrawn, useAuth, WORKSPACE_SIGN_IN, type Workspace } from '@/lib/auth';
 import { SERVER_OVERRIDE_ALLOWED, STAFF_APP } from '@/lib/config';
-import { previewNarrowed, previewOpens, previewTakesFlows, previewWaitsForChoice } from '@/lib/openPreview';
+import { previewDoorGoesHome, previewNarrowed, previewOpens, previewTakesFlows, previewWaitsForChoice } from '@/lib/openPreview';
 import { Button, Loading, Notice, Screen } from '@/components/ui';
 import { ServerNotice } from '@/components/serverNotice';
 import { colors, font, space } from '@/theme';
@@ -37,8 +40,9 @@ import { colors, font, space } from '@/theme';
 const NOT_OPENED = 'Bioptime could not be opened just now. Try again in a moment.';
 
 export type PreviewDoor = {
-  /** Where to go now instead of drawing this screen, or null: the workspace home (the open preview, with a session),
-   *  or the chooser (a server that opens only some workspaces, before any sign-in is chosen on this device). */
+  /** Where to go now instead of drawing this screen, or null: the workspace home (the open preview, with a session of
+   *  this workspace), or the chooser (a server that opens only some workspaces, before any sign-in is chosen on this
+   *  device). */
   home: string | null;
   /** Show OpeningPreview instead of the form: the session is being opened, or the app is still starting. */
   opening: boolean;
@@ -58,6 +62,9 @@ export function usePreviewDoor(workspace: Workspace): PreviewDoor {
   const opens = on && previewOpens(config, workspace);
   // a server that opens only some workspaces, and no sign-in chosen on this device: the chooser comes first
   const choose = opens && !user && previewWaitsForChoice(config, lastWorkspace);
+  // a session of this door's workspace goes on to its home; another workspace's session is replaced by one of this
+  // workspace, which the door opens as it does with no session (lib/openPreview previewDoorGoesHome)
+  const own = !!user && previewDoorGoesHome(workspace, user.role);
   const tried = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,15 +76,15 @@ export function usePreviewDoor(workspace: Workspace): PreviewDoor {
     finally { setBusy(false); }
   }, [openPreview, workspace]);
   useEffect(() => {
-    if (!ready || !opens || choose || user || tried.current) return;
+    if (!ready || !opens || choose || own || tried.current) return;
     tried.current = true;
     if (previewError) return; // met by the app a moment ago (on start or sign-out): shown with the button, not tried again at once
     void open();
-  }, [ready, opens, choose, user, previewError, open]);
-  const waiting = opens && !choose && !user && (busy || (!tried.current && !previewError));
-  const failed = ready && opens && !choose && !user && !waiting;
+  }, [ready, opens, choose, own, previewError, open]);
+  const waiting = opens && !choose && !own && (busy || (!tried.current && !previewError));
+  const failed = ready && opens && !choose && !own && !waiting;
   return {
-    home: opens && user ? homeFor(user.role) : ready && choose ? CHOOSER : null,
+    home: opens && own && user ? homeFor(user.role) : ready && choose ? CHOOSER : null,
     opening: !ready || waiting,
     announce: waiting,
     failed,

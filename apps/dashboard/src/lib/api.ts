@@ -48,11 +48,18 @@ export function setAfterRefusal(fn: AfterRefusal | null): void { afterRefusal = 
 /** Who the session cookie belongs to right now, asked without the handlers above: a user id, null when there is no
     session (401), undefined when it cannot be told (network, gate, any other answer). */
 export async function sessionUserId(): Promise<string | null | undefined> {
+  const holder = await sessionHolder();
+  return holder ? holder.id : holder;
+}
+
+/** The same question, answered with the account's id, role and email (lib/auth.tsx asks whether it is a member's own). */
+export async function sessionHolder(): Promise<{ id: string; role: string; email: string } | null | undefined> {
   try {
     const res = await fetch('/api/auth/me', { credentials: 'include', headers: { 'x-bioptime-client': 'web' } });
-    const json = await res.json().catch(() => null) as { user?: { id?: string }; error?: { code?: string } } | null;
+    const json = await res.json().catch(() => null) as { user?: { id?: string; role?: string; email?: string }; error?: { code?: string } } | null;
     if (res.status === 401) return json?.error?.code === 'GATE_EXPIRED' ? undefined : null;
-    return res.ok && typeof json?.user?.id === 'string' ? json.user.id : undefined;
+    const u = json?.user;
+    return res.ok && typeof u?.id === 'string' ? { id: u.id, role: typeof u.role === 'string' ? u.role : '', email: typeof u.email === 'string' ? u.email : '' } : undefined;
   } catch { return undefined; }
 }
 

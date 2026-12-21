@@ -92,13 +92,13 @@ export function StepAddress({ value, onChange, errors }: { value: Address; onCha
   const set = (k: keyof Address) => (v: string) => onChange({ ...value, [k]: k === 'pincode' ? v.replace(/\D/g, '').slice(0, 6) : v });
   return <>
     <Field label="Full address" error={errors.address}>
-      <IconInput icon="house" value={value.address} onChangeText={set('address')} multiline numberOfLines={3} textAlignVertical="top" autoComplete="street-address" placeholder="House, street and area" style={styles.multiline} />
+      <IconInput icon="house" value={value.address} onChangeText={set('address')} multiline numberOfLines={3} textAlignVertical="top" maxLength={400} autoComplete="street-address" placeholder="House, street and area" style={styles.multiline} />
     </Field>
     <Field label="City" error={errors.city}>
-      <IconInput icon="map-pin" value={value.city} onChangeText={set('city')} autoComplete="postal-address-locality" placeholder="City" />
+      <IconInput icon="map-pin" value={value.city} onChangeText={set('city')} maxLength={80} autoComplete="postal-address-locality" placeholder="City" />
     </Field>
     <Field label="State" error={errors.state}>
-      <IconInput icon="globe" value={value.state} onChangeText={set('state')} autoComplete="postal-address-region" placeholder="State" />
+      <IconInput icon="globe" value={value.state} onChangeText={set('state')} maxLength={80} autoComplete="postal-address-region" placeholder="State" />
     </Field>
     <Field label="PIN code" error={errors.pincode}>
       <IconInput icon="target" value={value.pincode} onChangeText={set('pincode')} keyboardType="number-pad" maxLength={6} autoComplete="postal-code" placeholder="6 digits" />

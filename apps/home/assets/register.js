@@ -1,7 +1,9 @@
 /* The registration page's script (apps/home, /register): sends the form to POST /api/auth/register, shows each
    problem under the field it belongs to, and then offers the step that follows: confirming the email address. A
    demonstration server sends no email, so the API hands back the link the message would have carried (demoToken) and
-   this page offers it. A friend's code from /register?ref=CODE travels with the form. */
+   this page offers it. A friend's code from /register?ref=CODE travels with the form.
+   Where the server opens accounts without signing in (the open preview), the page also writes the portal's note of the
+   account that holds this browser's one session (noteOwnAccount), as the portal itself does when someone signs in. */
 import { $, ApiError, api, busy, clearFieldErrors, clearNotice, config, el, enable, focusFirstError, notice, opensWithoutSignIn, phoneForApi, queryValue, setFieldError, show, showValidation, SIGN_IN_OF } from './site.js';
 
 const form = $('#registerForm');
@@ -34,13 +36,24 @@ function check() {
   return { name, email, phone, password };
 }
 
+/** The portal's note of the account that holds this browser's one session (apps/dashboard/src/lib/auth.tsx,
+    bp.previewSession: the account's id, its workspace, and whether it is a member account of the visitor's own, by
+    lib/ownAccount.ts ownMemberAccount), written only while the server says openPreview, as the portal writes it. A
+    portal tab of a shared sample account left open elsewhere then pauses at its next step instead of showing this
+    account's records under the sample account's name. */
+function noteOwnAccount(cfg, user) {
+  if (!cfg || cfg.openPreview !== true || !user || typeof user.id !== 'string') return;
+  const own = user.role === 'member' && typeof user.email === 'string' && !user.email.toLowerCase().endsWith('@demo.bioptime.test');
+  try { window.localStorage.setItem('bp.previewSession', JSON.stringify({ uid: user.id, ws: 'client', own, at: Date.now() })); } catch { /* storage blocked: the portal asks the server */ }
+}
+
 function done(cfg, answer, email) {
   show(form, false); show($('#intro'), false); show($('#madeUp'), false); show($('#referralNote'), false); show($('#below'), false); clearNotice(status);
   const token = answer.verification && typeof answer.verification.demoToken === 'string' ? answer.verification.demoToken : '';
   const lines = ['This browser is now signed in to it. One step is left: confirming your email address.'];
   if (token) lines.push('This server sends no email, so the button below is the link the message would have carried.');
   else lines.push(`A message with a link is on its way to ${email}. Open the link to confirm the address.`);
-  if (opensWithoutSignIn(cfg, 'member')) lines.push('On this server the member door opens a shared sample account. Your own account stays open in this browser until you sign out, use another door or go back to a tab with a sample account open. After that, sign in to it again with your password.');
+  if (opensWithoutSignIn(cfg, 'member')) lines.push('On this server the member door opens a shared sample account. Your own account stays open in this browser until you sign out or open a shared account in its place, through another door or in another tab. After that, sign in to it again with your password.');
   notice($('#doneNote'), 'success', 'Your account is ready', ...lines);
   const actions = $('#doneActions');
   if (token) actions.append(el('a', { class: 'btn btn-primary', href: `/verify?token=${encodeURIComponent(token)}` }, 'Confirm my email'));
@@ -65,6 +78,7 @@ form.addEventListener('submit', async (e) => {
       acceptTerms: true, acceptPrivacy: true, termsVersion: cfg.termsVersion, marketingConsent: input.marketing.checked,
       ...(referral ? { referralCode: referral } : {}),
     });
+    noteOwnAccount(cfg, answer.user);
     done(cfg, answer, v.email);
   } catch (err) {
     const placed = showValidation(err, {

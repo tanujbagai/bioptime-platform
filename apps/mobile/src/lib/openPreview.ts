@@ -15,6 +15,9 @@
    - An answer is used only if nothing changed on the device since it was asked (previewRequests): no other door was
      chosen, nobody signed in, nobody signed out. A later answer is dropped. Two taps of the same door share one
      request, and so do two taps on Sign out (lib/auth); a door of another workspace sends its own.
+   - A door reached with a session of another workspace on the device opens its own workspace, which replaces that
+     session (previewDoorGoesHome): a door never leads into the workspace of the session it found. lib/auth ends the
+     session replaced on the server.
    Only a staff build asks any of this (STAFF_APP in lib/config; lib/auth.tsx and components/openPreview.tsx call these
    behind that switch). The client app opens the preview on a tap and reads none of it. The server enforces the list
    whatever the app does (403 OPEN_PREVIEW_WORKSPACE_OFF). */
@@ -80,6 +83,18 @@ export function previewForgets(config: unknown, was: PreviewWorkspace | null): b
  *  sign-in is chosen on this device (before any choice, or after a sign-out that forgot it). */
 export function previewWaitsForChoice(config: unknown, remembered: PreviewWorkspace | null): boolean {
   return previewNarrowed(config) && remembered === null;
+}
+
+/** The workspace each role signs in to, as lib/auth WORKSPACE_OF_ROLE reads it (an owner uses the administrators'). */
+const WORKSPACE_OF_ROLE: Readonly<Record<string, PreviewWorkspace>> = { member: 'member', coach: 'coach', admin: 'admin', owner: 'admin' };
+
+/** A staff build's door of a workspace the preview opens, reached with a session on the device (the chooser shows
+ *  "Signed in as …" and keeps its doors; components/openPreview usePreviewDoor): whether the door goes on to that
+ *  session's home. Only a session of the door's own workspace does. Another workspace's session is replaced by one of
+ *  the door's workspace, which the door opens as it does with no session (the chooser says that signing in as someone
+ *  else replaces the session), so the coach door never leads into the member workspace. */
+export function previewDoorGoesHome(workspace: PreviewWorkspace, role: string | null | undefined): boolean {
+  return typeof role === 'string' && WORKSPACE_OF_ROLE[role] === workspace;
 }
 
 /** The member flows around signing in (the phone code, registration, password reset): whether the open preview takes

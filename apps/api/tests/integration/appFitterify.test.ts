@@ -310,7 +310,7 @@ test('open preview, a staff build: the server\'s list is read only behind STAFF_
   assert.doesNotMatch(code(rules), /\bimport\b|\brequire\b|process\.env/);
   assert.deepEqual(codeFiles(SRC).filter((f) => RULE_CALL.test(code(fs.readFileSync(f, 'utf8')))).map(rel).sort(), ['components/openPreview.tsx', 'lib/auth.tsx', 'lib/openPreview.ts']);
   assert.ok(auth.includes("import { previewAfterSignOut, previewForgets, previewOnStart, previewRequests, type PreviewRequests } from './openPreview';"));
-  assert.ok(door.includes("import { previewNarrowed, previewOpens, previewTakesFlows, previewWaitsForChoice } from '@/lib/openPreview';"));
+  assert.ok(door.includes("import { previewDoorGoesHome, previewNarrowed, previewOpens, previewTakesFlows, previewWaitsForChoice } from '@/lib/openPreview';"));
 
   // lib/auth, a cold start or a session the server ended: inside the staff-only branch the rule names the workspace, or
   // none, and only a named one is asked for
@@ -334,9 +334,10 @@ test('open preview, a staff build: the server\'s list is read only behind STAFF_
   // listed gives what a server without the preview gives: no request, no "Opening Bioptime", no "did not open"
   const hook = door.slice(door.indexOf('export function usePreviewDoor('), door.indexOf('export type PreviewOffer'));
   inOrder(hook, ['const on = STAFF_APP && !!config?.openPreview;', 'const opens = on && previewOpens(config, workspace);', 'const choose = opens && !user && previewWaitsForChoice(config, lastWorkspace);',
-    'catch (e) { setError(previewWithdrawn(e) ? null : openPreviewFailure(e)); }', 'if (!ready || !opens || choose || user || tried.current) return;',
-    'const waiting = opens && !choose && !user && (busy || (!tried.current && !previewError));', 'const failed = ready && opens && !choose && !user && !waiting;',
-    'home: opens && user ? homeFor(user.role) : ready && choose ? CHOOSER : null,', 'opening: !ready || waiting,'], 'usePreviewDoor');
+    'const own = !!user && previewDoorGoesHome(workspace, user.role);',
+    'catch (e) { setError(previewWithdrawn(e) ? null : openPreviewFailure(e)); }', 'if (!ready || !opens || choose || own || tried.current) return;',
+    'const waiting = opens && !choose && !own && (busy || (!tried.current && !previewError));', 'const failed = ready && opens && !choose && !own && !waiting;',
+    'home: opens && own && user ? homeFor(user.role) : ready && choose ? CHOOSER : null,', 'opening: !ready || waiting,'], 'usePreviewDoor');
   assert.equal(count(code(hook), /\bon\b/g), 2, 'after its definition the bare switch is read once, for `opens`');
   // the client app's card and the flows around the sign-in: the client's lines are as they were, the staff rule beside them
   inOrder(door, ["try { await openPreview('member'); return true; }", "if (STAFF_APP && !previewOpens(config, 'member')) return { offer: false, busy, error, open };", 'return { offer: ready && !!config?.openPreview && !user, busy, error, open };'], 'usePreviewOffer');
@@ -359,8 +360,8 @@ test('open preview, a staff build: the server\'s list is read only behind STAFF_
   assert.ok(source('app/(auth)/choose.tsx').includes('const pick = (workspace: Workspace) => { void rememberWorkspace(workspace); router.push(WORKSPACE_SIGN_IN[workspace]); };'));
   inOrder(auth, ['const rememberWorkspace = useCallback(async (workspace: Workspace) => {', 'if (!STAFF_APP) return;', 'setLastWorkspace(workspace);', 'try { await AsyncStorage.setItem(WORKSPACE_KEY, workspace); }'], 'rememberWorkspace');
   assert.doesNotMatch(auth.slice(auth.indexOf('const rememberWorkspace = useCallback('), auth.indexOf('setLastWorkspace(workspace);')), /\bawait\b/);
-  assert.ok(source('components/workspaceMore.tsx').includes('void signOut().then((next) => router.replace(next ? homeFor(next.role) : CHOOSER));'));
-  assert.ok(source('screens/profile/Settings.tsx').includes("void signOut().then((next) => router.replace(next ? homeFor(next.role) : '/(auth)/sign-in'));"));
+  assert.ok(source('components/workspaceMore.tsx').includes('void signOut().then((next) => { if (next !== PREVIEW_OVERTAKEN) router.replace(next ? homeFor(next.role) : CHOOSER); });'));
+  assert.ok(source('screens/profile/Settings.tsx').includes("void signOut().then((next) => { if (next !== PREVIEW_OVERTAKEN) router.replace(next ? homeFor(next.role) : '/(auth)/sign-in'); });"));
 });
 
 test('open preview, a staff build: the rules state by state (no list, the shared link\'s list, a member who keeps the sign-in, an empty list; each remembered sign-in)', async () => {
@@ -555,12 +556,12 @@ test('open preview, a staff build: lib/auth drops the request under way on every
   const out = body('const signOut = useCallback(', '}, [setUser, openPreview]);');
   inOrder(out, ['const was = userRef.current;', "if (STAFF_APP) requests.current?.drop(was ? WORKSPACE_OF_ROLE[was.role] : 'member');", "try { await api('POST', '/auth/logout', {}); }", 'if (STAFF_APP) requests.current?.drop();', 'setChosenSignOut(true);'], 'signOut');
   assert.equal(count(code(auth), /\brequests\.current\b/g), 5, 'the four drops and the one place that asks');
-  // an answer dropped there shows no reason. At the start the change that overtook it decides; a sign-out still ends as
-  // a plain one (the person signed out of is not left on the device without a token), unless someone signed in since:
-  // that session stands, never a plain sign-out over it
+  // an answer dropped there shows no reason. At the start the change that overtook it decides; so it does at a sign-out:
+  // the session left ends all the same (the person signed out of is not left on the device without a token), a session
+  // someone opened since stands, and the caller leaves the person where that newer choice led (final-app-site.test.ts)
   const nobody = body('const nobodySignedIn = useCallback(', '}, [openPreview, setUser]);');
   inOrder(nobody, ['if (STAFF_APP && c?.openPreview) {', 'try { await openPreview(workspace); return; }', 'if (previewOvertaken(e)) return;', 'if (!previewWithdrawn(e)) { previewErrorOf.current = workspace; setPreviewError(openPreviewFailure(e)); }', 'setUser(null);'], 'nobodySignedIn');
-  inOrder(out, ['if (STAFF_APP && configRef.current?.openPreview) {', 'try { return await openPreview(again); }', 'if (previewOvertaken(e)) { if (hasToken()) return null; }', 'else if (!previewWithdrawn(e)) { previewErrorOf.current = again; setPreviewError(openPreviewFailure(e)); }', 'setChosenSignOut(true);', 'setUser(null);', 'return null;'], 'signOut');
+  inOrder(out, ['if (STAFF_APP && configRef.current?.openPreview) {', 'try { return await openPreview(again); }', 'if (previewOvertaken(e)) { if (!hasToken()) setUser(null); return PREVIEW_OVERTAKEN; }', 'else if (!previewWithdrawn(e)) { previewErrorOf.current = again; setPreviewError(openPreviewFailure(e)); }', 'setChosenSignOut(true);', 'setUser(null);', 'return null;'], 'signOut');
   assert.equal(count(code(auth), /\bpreviewOvertaken\(/g), 4, 'its definition, those two and the dropped answer\'s session (the test below)');
   assert.equal(count(code(auth), /\bhasToken\(/g), 1, 'only there');
 });
@@ -625,11 +626,11 @@ test('open preview, a staff build: two taps on Sign out share one fresh session;
   const open = body(auth, 'const openPreview = useCallback((workspace: Workspace): Promise<User> => {', '}, [start, rememberWorkspace, readConfig]);');
   inOrder(open, ['const from = signInServer();', 'let r: Session | null = null;', 'try {', 'r = await post<Session>(OPEN_PREVIEW_PATH, { workspace });', '} catch (e) {', 'if (previewWithdrawn(e)) { try { await readConfig(); }',
     'if (STAFF_APP && previewOvertaken(e) && r?.session?.token) void endSessionAt(from, r.session.token);', 'keepPreviewAnswer(wanted);', 'throw e;', 'if (STAFF_APP) return (requests.current ??= previewRequests<User>()).ask(workspace, request);'], 'openPreview');
-  assert.equal(count(code(auth), /\bendSessionAt\(/g), 1);
+  assert.equal(count(code(auth), /\bendSessionAt\(/g), 2, 'a dropped answer\'s session, and the session a kept answer replaced on the device (final-app-site.test.ts)');
   assert.deepEqual(codeFiles(SRC).filter((f) => /\bendSessionAt\(/.test(code(fs.readFileSync(f, 'utf8')))).map(rel).sort(), ['lib/api.ts', 'lib/auth.tsx'], 'defined in lib/api, asked only there');
   assert.equal(count(code(auth), /\bkeepPreviewAnswer\(/g), 4);
   inOrder(body(auth, 'const nobodySignedIn = useCallback(', '}, [openPreview, setUser]);'), ['if (previewOvertaken(e)) return;', 'setUser(null);'], 'nobodySignedIn');
-  inOrder(out, ['catch (e) {', 'if (previewOvertaken(e)) { if (hasToken()) return null; }'], 'signOut');
+  inOrder(out, ['catch (e) {', 'if (previewOvertaken(e)) { if (!hasToken()) setUser(null); return PREVIEW_OVERTAKEN; }'], 'signOut');
   // lib/api: that one request, to the address given, with the token given; the device's token, its stored copy, the
   // handlers and the cookies are never touched, and nothing it meets is shown
   const end = body(api, 'export async function endSessionAt(at: string, sessionToken: string): Promise<void> {', '\n}\n');

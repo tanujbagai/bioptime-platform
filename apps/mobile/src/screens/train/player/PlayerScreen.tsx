@@ -519,7 +519,9 @@ export default function PlayerScreen() {
       // said once: the same values failed the same way before, or the service is still out of reach or busy (a new
       // kind of failure, such as a refusal after the service was out of reach, is said)
       const again = auto && !!was && was.said && was.kind === kind && (was.key === key || kind !== 'refused');
-      failedKey.current = { key, kind, wait: status === 429 ? 60_000 : RETRY_MS, text: errorText(e), said: again };
+      // a limit reached (429) is tried again once it has passed, as the server says (Retry-After), else after a minute
+      const wait = status === 429 ? Math.max(1000, (e instanceof ApiError ? e.retryAfterMs : null) ?? 60_000) : RETRY_MS;
+      failedKey.current = { key, kind, wait, text: errorText(e), said: again };
       if (left.current) { if (leave.current?.key === key) leave.current.failed = errorText(e); }
       // a save waiting behind this one goes next with the member's newest values and speaks for both
       else if (!queued.current) say(failedKey.current);

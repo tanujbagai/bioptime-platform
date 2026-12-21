@@ -34,6 +34,17 @@
      door still send one request, and so do two taps on Sign out (the second shares the fresh session the first asked
      for). The reason a workspace did not open by itself is cleared when a door of another workspace is chosen, so
      that door asks for its own session.
+   - A staff build's door reached with another workspace's session on the device opens its own workspace (lib/openPreview
+     previewDoorGoesHome); the session it replaces is held by nobody once the new one is stored, so it is ended on the
+     server with its own token, as a dropped answer's is. A sign-out whose fresh session is overtaken that way (a door
+     chosen, someone signed in, before its answer came) ends the session left all the same, but leaves the person where
+     that newer choice led them: its caller does not move them (PREVIEW_OVERTAKEN), and a door's request still under
+     way goes on.
+   - Every new session in a staff build ends the one it replaces in the same way (start), whichever way it came: a door,
+     a sign-in form used over another session, registration, Google or Apple. A sign-in attempt's 401 (the
+     authenticator code still needed, or not right) leaves the device's session as it is until then (lib/api). A
+     cold-start check whose answer comes after the device's session changed (someone signed in, a door, a sign-out)
+     changes nothing: the answer is about the session that was replaced.
    When the server no longer offers it (404), its settings are read again and the card (or the staff door) goes away;
    a staff build does the same when the server says the workspace is not one it opens (OPEN_PREVIEW_WORKSPACE_OFF: its
    list changed since the settings were read).
@@ -199,8 +210,11 @@ type Auth = {
   previewError: string | null;
   /** Ends the session. In a staff build's open preview a fresh session is opened at once and returned (the caller goes
    *  to its home) when the server opens all three workspaces; otherwise (always in the client app, and on a server
-   *  that opens only some workspaces), or when that fails, null (the caller goes to a sign-in or to the chooser). */
-  signOut: () => Promise<User | null>;
+   *  that opens only some workspaces), or when that fails, null (the caller goes to a sign-in or to the chooser).
+   *  PREVIEW_OVERTAKEN (a staff build only): something changed on the device while that fresh session was asked for (a
+   *  door chosen, someone signed in). The session left has ended all the same, but that newer choice decides where the
+   *  person goes, so the caller does not move them. */
+  signOut: () => Promise<User | null | typeof PREVIEW_OVERTAKEN>;
   setUser: (u: User | null) => void;
   /** A session that arrived through another route (the phone code): the user and the permissions it came with. */
   setSession: (u: User, permissions?: string[]) => void;
@@ -262,12 +276,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   /** A new session: never show one person the last-good copies of another. `from`: the server the request went to
    *  (signInServer); when the server in use changed since, nothing is kept (keepSessionFrom). `wanted`: an open-preview
-   *  answer's (keepPreviewAnswer). */
+   *  answer's (keepPreviewAnswer). A staff build: the session on the device that the new one replaces (another
+   *  workspace's at a door, or the one a sign-in form was used over) is held by nobody once the new token is stored, so
+   *  it is ended on the server it came from, with its own token, whichever way the new session came. */
   const start = useCallback(async (r: Session, from: string, wanted: () => boolean = () => true) => {
     await clearCache();
+    const replaced = STAFF_APP ? await loadToken() : null; // read before the checks, so that nothing waits after them
     keepSessionFrom(from); // checked after the last wait, just before the token is kept
     keepPreviewAnswer(wanted); // likewise
     if (r.session?.token) await setToken(r.session.token);
+    if (replaced && r.session?.token && replaced !== r.session.token) void endSessionAt(from, replaced);
     setSession(r.user, r.permissions ?? []);
     return r.user;
   }, [setSession]);
@@ -314,7 +332,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         r = await post<Session>(OPEN_PREVIEW_PATH, { workspace });
         keepPreviewAnswer(wanted); // a staff build: overtaken while it was asked, it touches nothing, not even the saved copies
-        const u = await start(r, from, wanted);
+        const u = await start(r, from, wanted); // a staff build: start() ends the session this answer replaces (at a door)
         void rememberWorkspace(workspace);
         setPreviewError(null);
         return u;
@@ -386,6 +404,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!c && serverUnreachable(failure)) return;
       try {
         const r = await get<{ user: User; permissions?: string[] }>('/auth/me');
+        // a staff build: the device holds another session now, or none (someone signed in, a door, a sign-out while this
+        // was asked): the answer is about the session that was replaced, so it changes nothing, as a late open-preview
+        // answer keeps nothing
+        if (STAFF_APP && await loadToken() !== t) return;
         if (!STAFF_APP && r.user.role !== 'member') {
           // the client app never continues a coach's or an administrator's session (one left on the device by a staff build)
           try { await api('POST', '/auth/logout', {}); } catch { /* already gone */ }
@@ -397,7 +419,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (readyRef.current && !userRef.current) setResumed(true);
         setSession(r.user, r.permissions ?? []); setOffline(false);
       }
-      catch (e) { if (e instanceof ApiError && e.status === 401) await nobodySignedIn(c); else if (e instanceof ApiError && e.offline) setOffline(true); }
+      catch (e) {
+        // likewise its refusal, once the device holds another session: a 401 says nothing of that one (lib/api keeps it).
+        // A token gone meanwhile goes on as before (this answer's own 401 ended it, or a sign-out did)
+        if (STAFF_APP && ((await loadToken()) ?? t) !== t) return;
+        if (e instanceof ApiError && e.status === 401) await nobodySignedIn(c); else if (e instanceof ApiError && e.offline) setOffline(true);
+      }
     } finally {
       refreshing.current--;
     }
@@ -524,7 +551,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return u;
   }, [start, rememberWorkspace]);
 
-  const signOut = useCallback(async (): Promise<User | null> => {
+  const signOut = useCallback(async (): Promise<User | null | typeof PREVIEW_OVERTAKEN> => {
     const was = userRef.current;
     // signing out: an open-preview answer still to come is not wanted, except a fresh session of the workspace being left,
     // which an earlier tap on Sign out asked for: kept until this sign-out knows whether it asks for the same (then the
@@ -544,9 +571,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (again) {
         try { return await openPreview(again); }
         catch (e) {
-          // something changed meanwhile: a session someone opened since stands; otherwise (a door chosen) this one ends
-          // as a plain sign-out, with no reason to show. (A second tap on Sign out shares this request: see above.)
-          if (previewOvertaken(e)) { if (hasToken()) return null; }
+          // something changed meanwhile (a door chosen, someone signed in): that newer choice decides, so the caller
+          // leaves the person where it led them (PREVIEW_OVERTAKEN). A session opened since stands; otherwise the one
+          // left ends here, with no reason to show, and a door's request under way goes on to open its own workspace.
+          // (A second tap on Sign out shares this request: see above.)
+          if (previewOvertaken(e)) { if (!hasToken()) setUser(null); return PREVIEW_OVERTAKEN; }
           else if (!previewWithdrawn(e)) { previewErrorOf.current = again; setPreviewError(openPreviewFailure(e)); }
         }
       } else if (previewForgets(configRef.current, at)) {

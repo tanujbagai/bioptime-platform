@@ -1,6 +1,7 @@
 /* The client sign-in screens' notice when the app cannot use its server yet (components/serverNotice's logic and words,
    in the kit's look), with a button straight to the Server screen where testers fix it:
-   - "Service not reached": nothing answered at the address in use;
+   - "Service not reached": nothing answered at the address in use (testers are also told that a demo on a free host
+     that was asleep wakes in a minute or two, and that the app keeps trying);
    - "Preview login needed": the address answered, but the preview password in front of it (the shared demo link's
      gate, PREVIEW_GATE) refused the app, so the tester enters the preview username and password there.
    The button exists only in builds where testers may change the server (SERVER_OVERRIDE_ALLOWED); a store build shows
@@ -27,7 +28,7 @@ function Notices() {
   if (config) return null;
   const open = () => router.push('/settings/server');
   if (offline) return <Notice kind="warning" title="Service not reached">
-    <NoticeText>Nothing answered at the configured server. Sign-in will not work until it does.{SERVER_OVERRIDE_ALLOWED ? ' On a phone, enter the shared link and its preview login on the Server screen.' : ''}</NoticeText>
+    <NoticeText>Nothing answered at the configured server. Sign-in will not work until it does.{SERVER_OVERRIDE_ALLOWED ? ' A free server that was asleep takes a minute or two to wake up; this screen keeps trying meanwhile. On a phone, enter the shared link and its preview login on the Server screen.' : ''}</NoticeText>
     {SERVER_OVERRIDE_ALLOWED ? <View style={styles.action}><Button title="Set the server address" variant="soft" small full={false} onPress={open} /></View> : null}
   </Notice>;
   if (previewLocked) return <Notice kind="warning" title="Preview login needed">

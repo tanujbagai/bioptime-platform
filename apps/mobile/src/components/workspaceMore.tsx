@@ -6,7 +6,7 @@ import { useRouter } from 'expo-router';
 import React from 'react';
 import { Text, View } from 'react-native';
 import { Alert } from '../lib/alert';
-import { CHOOSER, homeFor, useAuth } from '../lib/auth';
+import { CHOOSER, homeFor, PREVIEW_OVERTAKEN, useAuth } from '../lib/auth';
 import { apiBaseSync, APP_VERSION, SERVER_OVERRIDE_ALLOWED } from '../lib/config';
 import { useWorkspaceNav, type NavLink, type WorkspaceKey } from '../lib/workspaceNav';
 import { Button, Card, Eyebrow, ListItem, Loading, P, Screen } from './ui';
@@ -22,7 +22,7 @@ export function WorkspaceMore({ workspace }: { workspace: WorkspaceKey }) {
   const router = useRouter();
   const nav = useWorkspaceNav(workspace);
   const home = useWorkspaceHome(workspace);
-  const out = () => Alert.alert('Sign out?', 'Saved copies of data on this phone are removed.', [{ text: 'Stay', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: () => { void signOut().then((next) => router.replace(next ? homeFor(next.role) : CHOOSER)); } }]); // in the open preview a fresh session comes back: its home
+  const out = () => Alert.alert('Sign out?', 'Saved copies of data on this phone are removed.', [{ text: 'Stay', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: () => { void signOut().then((next) => { if (next !== PREVIEW_OVERTAKEN) router.replace(next ? homeFor(next.role) : CHOOSER); }); } }]); // in the open preview a fresh session comes back: its home; a door chosen meanwhile leads instead
   const item = (l: NavLink) => {
     const n = l.badge?.(home);
     return <ListItem key={l.key} title={l.label} sub={l.sub} onPress={() => router.push(l.route)} right={<View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>{n ? <Badge count={n} /> : null}<Ionicons name={l.icon as React.ComponentProps<typeof Ionicons>['name']} size={18} color={colors.muted} /></View>} />;

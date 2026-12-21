@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { isQuickTunnel, readRelayLink, relaySettings } from './linkRelay';
+import { previewLoginUser } from './previewLogin';
 
 const OVERRIDE_KEY = 'bp_api_base';
 let override: string | null | undefined;
@@ -254,12 +255,13 @@ export function gateSummary(): { user: string; origin: string } | null {
   return SERVER_OVERRIDE_ALLOWED && gate ? { user: gate.user, origin: gate.origin } : null;
 }
 
-/** Saves the preview username and password for the origin of `address`. An empty username removes them. An empty
- *  password with the saved username keeps the saved password (for a new address of the same link). */
+/** Saves the preview username and password for the origin of `address`. A password typed without a username goes with
+ *  the gate's default username, bioptime (lib/previewLogin); both empty remove them. An empty password with the saved
+ *  username keeps the saved password (for a new address of the same link). */
 export async function setGateCredentials(address: string | null, user: string, password: string): Promise<void> {
   if (!SERVER_OVERRIDE_ALLOWED) return;
   const origin = address ? originOf(address) : null;
-  const u = user.trim();
+  const u = previewLoginUser(user, password);
   let next: GateCredentials | null = null;
   if (origin && u) {
     if (password) next = { origin, user: u, value: `Basic ${base64Utf8(`${u}:${password}`)}` };

@@ -14,7 +14,7 @@ import { router } from 'expo-router';
 import React from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Alert } from '@/lib/alert';
-import { homeFor, useAuth } from '@/lib/auth';
+import { homeFor, PREVIEW_OVERTAKEN, useAuth } from '@/lib/auth';
 import { apiBaseSync, SERVER_OVERRIDE_ALLOWED } from '@/lib/config';
 import { useModuleEntries, type ModuleEntry } from '@/lib/modules';
 import {
@@ -38,7 +38,7 @@ export function SettingsPanel({ unread, footer }: { unread: number | null; foote
     haptics.warning();
     Alert.alert('Sign out?', 'Saved copies of your data on this phone are removed.', [
       { text: 'Stay', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => { void signOut().then((next) => router.replace(next ? homeFor(next.role) : '/(auth)/sign-in')); } },
+      { text: 'Sign out', style: 'destructive', onPress: () => { void signOut().then((next) => { if (next !== PREVIEW_OVERTAKEN) router.replace(next ? homeFor(next.role) : '/(auth)/sign-in'); }); } },
     ]);
   };
 

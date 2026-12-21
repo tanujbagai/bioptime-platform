@@ -3,19 +3,24 @@ import { Navigate } from 'react-router-dom';
 import { Link } from '../../lib/nav';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { confirmLinkFrom } from '../../lib/confirmEmail';
 import { fmtDate, fmtDateTime, label, wellnessLabel } from '../../lib/format';
 import { Alert, Button, Card, CardHead, Empty, Pill, Readout, Skeleton, useApi, useToast, errorText } from '../../ui';
 import { HeroBand } from '../../components/HeroBand';
 import { ModuleCards, useModuleCards } from '../../modules/runtime';
 
-/** The member's home: the same facts the mobile app shows, arranged for a wider screen. */
+/** The member's home: the same facts the mobile app shows, arranged for a wider screen. An address still to confirm is
+    said with where its link is (lib/confirmEmail.ts: the email, or on a server that sends none the website's
+    confirmation page or the outbox). */
 export function ClientHome() {
   const { user } = useAuth();
   const home = useApi(() => api.get('/me'), []);
+  const config = useApi(() => api.get('/public/config'), []);
   const milestones = useApi(() => api.get('/me/milestones'), []);
   const toast = useToast();
   const moduleCards = useModuleCards('clientHome'); // cards the registered modules add (src/modules), while their flag is on
   const d = home.data as any;
+  const confirmLink = confirmLinkFrom(config.data);
   if (home.error) return <Alert kind="error">{home.error}</Alert>;
   if (!d) return <Skeleton rows={6} />;
   if (d.member && !d.member.onboardingCompleted) return <Navigate to="/client/welcome" replace />;
@@ -33,7 +38,7 @@ export function ClientHome() {
   const notShown = Math.max(0, todayCount - todays.length);
   return <div className="stack">
     <HeroBand eyebrow="Member portal" title={`Hello, ${first}.`} sub={d.programme ? `${d.programme.packageName} · ends ${fmtDate(d.programme.endAt)}` : 'No active package yet.'} actions={d.coach ? <><Link className="bp-btn bp-btn-secondary bp-btn-sm" to="/messages">Message your coach</Link><Link className="bp-btn bp-btn-primary bp-btn-sm" to="/appointments?book=1">Book a consultation</Link></> : undefined} />
-    {d.member?.state === 'pending_verification' && <Alert kind="warning" title="Confirm your email">Blood test bookings wait until your email address is confirmed. Use the link in the email, or <a href="/verify">request it again</a>.</Alert>}
+    {d.member?.state === 'pending_verification' && confirmLink && <Alert kind="warning" title="Confirm your email">Blood test bookings wait until your email address is confirmed. {confirmLink === 'email' ? <>Use the link in the email, or <a href="/verify">request it again</a>.</> : confirmLink === 'page' ? <>This server sends no email: get your confirmation link on the <a className="bp-link" href="/verify">confirmation page</a>.</> : 'This server sends no email: the people who run it can find your confirmation link in its outbox.'}</Alert>}
     <div className="grid">
       <div className="span3"><Card dense><Readout eyebrow="Today" value={todayCount} sub={todayCount ? (todayCount === 1 ? 'task due' : 'tasks due') : 'nothing due'} /></Card></div>
       <div className="span3"><Card dense><Readout eyebrow="Consultations left" value={ent ? `${ent.consultation.remaining}` : '—'} sub={ent ? `of ${ent.consultation.total}` : 'no package'} /></Card></div>

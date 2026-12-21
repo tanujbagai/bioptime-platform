@@ -19,10 +19,30 @@
      another member" (a link with `next`) still shows the form over a member account, now on every server.
    - E8: a member's `next` could lead into the coach or administrator workspace, where the open preview replaced the
      member's own session with the shared coach account (same file, same way).
-   - E4: the coach and administrator forms sent a member who used the wrong door to the plain member door.
-   - E3: the register page promised the own account stays open, but a tab of a sample account takes the session back.
+   - E4: the coach and administrator forms sent a member who used the wrong door to the plain member door; so did a
+     used activation link's "Sign in" and the phone page's "Sign in with email and password".
+   - E2: when a member's own session ended (it expired, or was signed out elsewhere), the next step in the member
+     portal opened the shared sample account in its place, without a word; a reload did the same.
+   - E3: a tab of a sample account took the browser's one session back from a member's own account in another tab,
+     which then went on as the sample account. Now the sample tab waits, paused, until the person chooses, and a tab
+     whose own account was replaced is signed out and asked to sign in to it again. The register page says no more
+     than that. The portal's own-account rules are run here as they are (lib/ownAccount.ts, lib/api.ts sessionHolder),
+     the rest of the wiring (lib/auth.tsx, a React provider) is read as its source.
+   - E5: the member's welcome and home pages said "Use the link in the email we sent" on servers that send no email
+     (lib/confirmEmail.ts, run here as it is, against the settings the server really sends).
    - E6: the contact page's description and the privacy page still pointed real questions at a reader.
-   - E7: a number written with a "(0)" after the country code was stored with the 0. */
+   - E7: a number written with a "(0)" after the country code was stored with the 0.
+   - E9: the phone sign-in page (and the member activation page, the same frame) had no landmarks; the phone page's
+     `next` now follows E8's rule too.
+   And what the check of those found (round 3):
+   - X-C5: an account made on the register page holds the browser's one session, but only the portal wrote the note
+     the tabs share, so a portal tab of the shared sample account still read that account's records under the sample
+     account's name at its next step. The register page now writes the note too.
+   - X-C4: a paused tab whose page showed only the request that was not sent had no main heading (axe
+     page-has-heading-one); the paused bar's title is now the tab's level-1 heading.
+   And what the check of those found (round 4):
+   - X-V2-3: the privacy page said that the registration page writes that note whenever it signs someone in; it writes
+     it only where some part of the portal opens without signing in, and the page now says so. */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -93,6 +113,8 @@ async function runDoors(app: Awaited<ReturnType<typeof makeApp>>['app'], run: st
 }
 type OwnRules = {
   DEMO_ACCOUNT_DOMAIN: string;
+  ownMemberAccount: (held: { role: string; email: string } | null | undefined) => boolean;
+  ownAccountAgain: (path: string) => string;
   ownAccountForm: (page: 'client' | 'coach' | 'admin', account: string | null, memberOpens: boolean, held: { role: string; email: string } | null, next?: string | null) => boolean;
   memberNext: (next: string, origin: string) => { app: string } | { page: string } | null;
 };
@@ -212,6 +234,237 @@ test('E4 the coach and administrator forms send a member who used the wrong door
   assert.equal((wrong.match(/Members use the <a href="\/login\/client\?account=own">member sign-in<\/a>/g) ?? []).length, 2, 'from the coach form and from the administrator form');
   assert.match(wrong, /Coaches use the <a href="\/login\/coach">coach workspace<\/a>; administrators the <a href="\/login\/admin">administrative portal<\/a>\./, 'the member form\'s own text is unchanged');
   assert.doesNotMatch(logins, /href="\/login\/client"/, 'no plain member door is offered as "the member sign-in" any more');
+  // a used activation link, and the phone page's way back to the password form, lead to the same form (keeping `next`)
+  const activate = portalSource('pages/auth/MemberActivate.tsx');
+  assert.ok(activate.includes(`code === 'TOKEN_USED' ? <Alert kind="error" title="This link was already used">{preview.error} <a href="/login/client?account=own">Sign in</a>.</Alert>`));
+  const phone = portalSource('pages/auth/PhoneSignIn.tsx');
+  assert.ok(phone.includes('const back = `/login/client?account=own${next ? `&next=${encodeURIComponent(next)}` : \'\'}`;'));
+  assert.equal((phone.match(/<a href=\{back\}>Sign in with email and password<\/a>/g) ?? []).length, 2, 'both of its "Sign in with email and password" links');
+  // and no page of the portal offers the plain member door as a member's own sign-in: what is left of it are the routes,
+  // the guards' sign-in pages, a table of addresses for administrators, and the own form's link to the sample account
+  const pages: string[] = [];
+  (function walk(dir: string) { for (const f of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, f.name); if (f.isDirectory()) walk(p); else if (/\.tsx?$/.test(p)) pages.push(p); } })(path.join(DASHBOARD, 'src'));
+  const plain = pages.flatMap((f) => [...fs.readFileSync(f, 'utf8').matchAll(/[^\n]*['"`]\/login\/client(?![\w/?])[^\n]*/g)].map((m) => `${path.relative(path.join(DASHBOARD, 'src'), f)}: ${m[0].trim().slice(0, 60)}`));
+  assert.deepEqual(plain.map((l) => l.split(':')[0]).sort(), ['App.tsx', 'App.tsx', 'App.tsx', 'lib/auth.tsx', 'pages/admin/Users.tsx', 'pages/auth/Logins.tsx'], plain.join('\n'));
+  assert.match(plain.find((l) => l.startsWith('pages/auth/Logins.tsx'))!, /const ownLead = own && previewOpens\(variant\)/, 'the own form\'s link to the shared sample account');
+});
+
+test('E2 and E3: a member account of the visitor\'s own is never swapped for the shared sample account behind the visitor\'s back', async () => {
+  const rules = await portalModule('lib/ownAccount.ts') as OwnRules;
+  const portalApi = await portalModule('lib/api.ts') as { sessionHolder: () => Promise<{ id: string; role: string; email: string } | null | undefined>; sessionUserId: () => Promise<string | null | undefined> };
+  const preview = await makeApp({ env: { OPEN_PREVIEW: '1', OPEN_PREVIEW_WORKSPACES: 'member,coach', WEBSITE_DIR: HOME, DASHBOARD_DIR: dist } });
+  /** The portal's own question "who holds the session now?", asked with this browser's cookie. */
+  const holderFor = async (cookie: string) => {
+    const g = globalThis as unknown as { fetch: typeof fetch };
+    const saved = g.fetch;
+    g.fetch = (async (url: string, init: { headers: Record<string, string> }) => {
+      const r = await preview.app.inject({ method: 'GET', url, headers: { ...init.headers, ...(cookie ? { cookie } : {}) } });
+      return { ok: r.statusCode < 400, status: r.statusCode, json: async () => JSON.parse(r.body) };
+    }) as unknown as typeof fetch;
+    try { return { holder: await portalApi.sessionHolder(), id: await portalApi.sessionUserId() }; } finally { g.fetch = saved; }
+  };
+  try {
+    const config = (await client(preview.app).get('/api/public/config')).json as { termsVersion: string };
+    const sample = client(preview.app);
+    assert.equal((await sample.post('/api/auth/open-preview', { workspace: 'member' })).status, 200);
+    const sampleCoach = client(preview.app);
+    assert.equal((await sampleCoach.post('/api/auth/open-preview', { workspace: 'coach' })).status, 200);
+    const seeded = client(preview.app);
+    assert.equal((await seeded.post('/api/auth/login', { email: DEMO.member, password: DEMO_PASSWORDS.member, workspace: 'client' })).status, 200);
+    const visitor = client(preview.app);
+    assert.equal((await visitor.post('/api/auth/register', { name: 'Testy Ownend', email: 'testy.ownend@example.com', password: 'made-up-password-5', acceptTerms: true, acceptPrivacy: true, termsVersion: config.termsVersion })).status, 201);
+    // which sessions are a member's own, asked as the portal asks the server (lib/api.ts sessionHolder, run as it is)
+    const held: Record<string, Awaited<ReturnType<typeof holderFor>>> = {};
+    for (const [label, who] of [['sample', sample], ['sample coach', sampleCoach], ['seeded member', seeded], ['own', visitor]] as const) held[label] = await holderFor(who.cookie);
+    assert.equal(held.sample!.holder!.email, OPEN_PREVIEW_ACCOUNTS.member);
+    assert.equal(held.own!.holder!.email, 'testy.ownend@example.com');
+    for (const label of Object.keys(held)) assert.equal(held[label]!.id, held[label]!.holder!.id, `${label}: sessionUserId reads the same answer`);
+    assert.deepEqual(Object.fromEntries(Object.entries(held).map(([k, v]) => [k, rules.ownMemberAccount(v.holder)])), { sample: false, 'sample coach': false, 'seeded member': false, own: true });
+    assert.equal(rules.ownMemberAccount({ ...held.own!.holder!, email: held.own!.holder!.email.toUpperCase() }), true);
+    assert.equal(rules.ownMemberAccount({ role: 'coach', email: 'testy.coach@example.com' }), false, 'only a member account');
+    for (const nobody of [null, undefined]) assert.equal(rules.ownMemberAccount(nobody), false);
+    // E2: the own account's session ends elsewhere (signed out from another browser with the same session): this
+    // browser then holds no session at all (null, not "cannot tell"), which is what ends it in the portal
+    const elsewhere = client(preview.app);
+    assert.equal((await elsewhere.post('/api/auth/logout', {}, { cookie: visitor.cookie })).status, 200);
+    assert.deepEqual(await holderFor(visitor.cookie), { holder: null, id: null });
+    assert.equal((await visitor.get('/api/auth/me')).status, 401);
+    // the member workspace sends the tab to the form for that account, saying the session ended, and back to the page
+    // it was on afterwards: the address the portal answers, the `next` the sign-in page follows
+    const again = rules.ownAccountAgain('/client/nutrition?day=2026-12-21');
+    assert.equal(again, '/login/client?account=own&expired=1&next=%2Fclient%2Fnutrition%3Fday%3D2026-12-21');
+    const params = new URL(again, 'http://127.0.0.1:4050').searchParams;
+    assert.deepEqual([params.get('account'), params.get('expired')], ['own', '1']);
+    assert.deepEqual(rules.memberNext(params.get('next')!, 'http://127.0.0.1:4050'), { app: '/client/nutrition?day=2026-12-21' });
+    assert.equal(rules.ownAccountForm('client', params.get('account'), true, null, params.get('next')), true, 'the form, not the shared sample account');
+    const page = await client(preview.app).get(again);
+    assert.equal(page.status, 200);
+    assert.match(page.text, /<div id="root"><\/div>/);
+  } finally { await preview.app.close(); preview.db.close(); }
+
+  // the portal's wiring (lib/auth.tsx is a React provider, read here as its source)
+  const auth = portalSource('lib/auth.tsx');
+  const inOrder = (parts: string[], what: string) => { let at = -1; for (const p of parts) { const next = auth.indexOf(p, at + 1); assert.ok(next > at, `${what}: ${p}`); at = next; } };
+  assert.ok(auth.includes("import { ownAccountAgain, ownMemberAccount } from './ownAccount';"));
+  // the note the tabs share says whether the session it names is a member's own, so a page loaded later knows it too
+  assert.ok(auth.includes('type SessionMark = { uid: string | null; ws: Workspace | null; at: number; own?: boolean };'));
+  assert.ok(auth.includes('JSON.stringify({ uid: u?.id ?? null, ws: u ? ROLE_WORKSPACE[u.role] ?? null : null, own: ownMemberAccount(u), at: Date.now() })'));
+  // E2: an own account that ends, in this tab or (the note) in this browser before the page loaded, is noted ...
+  assert.ok(auth.includes('setUnauthorisedHandler(() => { if (had.current) setSessionExpired(true); if (had.current && ownMemberAccount(userRef.current)) setOwnEnded(true); had.current = false; setUser(null); setPermissions([]); });'));
+  inOrder(['const r = await api.get<{ user: User; permissions?: string[] }>(\'/auth/me\');', 'catch {', 'if (ownMemberAccount(userRef.current) || readMark()?.own === true) setOwnEnded(true);', 'setUser(null); setPermissions([]);'], 'refresh');
+  // ... until a session starts or the person signs out
+  assert.ok(auth.includes('if (u) { mfaRefused.current = false; setMfaEnrolmentRequired(false); setOwnEnded(false); }'));
+  assert.ok(auth.includes('had.current = false; setSessionExpired(false); setMfaEnrolmentRequired(false); setOwnEnded(false); setUser(null); setPermissions([]);'));
+  // ... and the member workspace then leads to its form, before it would open the shared sample account
+  inOrder(['export function RequireRole(', "if (opens(ws) && !user && ownEnded && ws === 'client') return <Navigate to={ownAccountAgain(loc.pathname + loc.search)} replace />;",
+    'if (opens(ws) && (!user || !roles.includes(user.role))) return <OpenWorkspace ws={ws} roles={roles} />;'], 'RequireRole');
+  // E3: a tab whose own account another tab replaced is signed out (nothing could open that account again) ...
+  inOrder(['const takeBack = useCallback(async (ws: Workspace, kind: OpenKind) => {', 'const mine = userRef.current;', 'if (!opensRef(ws) || ownMemberAccount(mine)) {', 'if (ownMemberAccount(mine)) setOwnEnded(true);',
+    'setSessionExpired(true); setUser(null); setPermissions([]);', 'throw ended;',
+    // ... and a tab of a shared account takes nothing back by itself from an own account: it waits, paused, for a tap
+    "if (kind !== 'tap' && ownMemberAccount(await sessionHolder())) {", 'pausedRef.current = true;', 'setPaused({ ws, reason: `Another tab of this browser is signed in to an account made on this website, and this tab does not replace it by itself. Opening the ${WORKSPACE_TITLE[ws]} here signs that account out of this browser.` });',
+    "throw new ApiRequestError(409, 'OPEN_PREVIEW_HELD',", 'await openWorkspace(ws, kind);'], 'takeBack');
+  assert.equal((auth.match(/takeBack\(ws, 'switch'\)/g) ?? []).length, 3, 'the three automatic take-backs');
+  assert.ok(auth.includes("const openHere = useCallback((ws: Workspace) => { if (!syncing.current) void runSync(() => takeBack(ws, 'tap')).then(release, () => {}); }, [runSync, takeBack, release]);"), 'the paused bar\'s button is the tap');
+  // lib/api.ts: one question to the server, without the handlers, for both answers
+  const api = portalSource('lib/api.ts');
+  assert.match(api, /export async function sessionUserId\(\): Promise<string \| null \| undefined> \{\n\s*const holder = await sessionHolder\(\);\n\s*return holder \? holder\.id : holder;\n\}/);
+  assert.ok(api.includes("export async function sessionHolder(): Promise<{ id: string; role: string; email: string } | null | undefined> {\n  try {\n    const res = await fetch('/api/auth/me', { credentials: 'include', headers: { 'x-bioptime-client': 'web' } });"));
+});
+
+test('X-C5 the register page writes the portal\'s note for the account it made, so a portal tab of the shared sample account pauses instead of reading that account', async () => {
+  const register = await served('/assets/register.js');
+  // the note, written only while the server says openPreview (as the portal writes it), once the account is made and
+  // before the page says so
+  assert.ok(register.includes("if (!cfg || cfg.openPreview !== true || !user || typeof user.id !== 'string') return;"));
+  assert.ok(register.includes("try { window.localStorage.setItem('bp.previewSession', JSON.stringify({ uid: user.id, ws: 'client', own, at: Date.now() })); } catch {"));
+  const made = register.indexOf("const answer = await api('POST', '/auth/register', {");
+  const noted = register.indexOf('noteOwnAccount(cfg, answer.user);', made);
+  assert.ok(made > 0 && noted > made && register.indexOf('done(cfg, answer, v.email);', made) > noted, 'noted after the answer, before the page says the account is ready');
+  assert.equal(register.split('noteOwnAccount(').length - 1, 2, 'defined once, called once');
+  // it is the portal's note: its key, its shape, the member workspace's name; and a tab's reads go out without asking
+  // the server only while the note names that tab's own account
+  const auth = portalSource('lib/auth.tsx');
+  assert.ok(auth.includes("const SESSION_MARK_KEY = 'bp.previewSession';"));
+  assert.ok(auth.includes('type SessionMark = { uid: string | null; ws: Workspace | null; at: number; own?: boolean };'));
+  assert.ok(auth.includes("return m && typeof m === 'object' && (typeof m.uid === 'string' || m.uid === null) ? m : undefined;"));
+  assert.ok(auth.includes("const ROLE_WORKSPACE: Record<Role, Workspace> = { member: 'client', coach: 'coach', admin: 'admin', owner: 'admin' };"));
+  assert.ok(auth.includes("if (method === 'GET' && !syncing.current && !pausedRef.current) { const mark = readMark(); if (!mark || mark.uid === me.id) return null; }"));
+  // the page's "own" is the portal's own-account rule (lib/ownAccount.ts, run as it is), on the accounts the server reports
+  const rules = await portalModule('lib/ownAccount.ts') as { ownMemberAccount: (held: unknown) => boolean };
+  const line = /\n\s*const own = (.+);\n/.exec(register);
+  assert.ok(line, 'the page names its reading of "own"');
+  const own = new Function('user', `return ${line[1]};`) as (user: unknown) => boolean;
+  const preview = await makeApp({ env: { OPEN_PREVIEW: '1', OPEN_PREVIEW_WORKSPACES: 'member,coach' } });
+  try {
+    const visitor = client(preview.app);
+    const config = (await visitor.get('/api/public/config')).json as { openPreview?: boolean; termsVersion: string };
+    assert.equal(config.openPreview, true, 'a server where the page writes the note');
+    const r = await visitor.post('/api/auth/register', { name: 'Testy Notewriter', email: 'testy.notewriter@example.com', password: 'made-up-password-7', acceptTerms: true, acceptPrivacy: true, termsVersion: config.termsVersion });
+    assert.equal(r.status, 201);
+    const user = r.json.user as { id: string; role: string; email: string };
+    assert.equal(typeof user.id, 'string', 'the answer names the account the note names');
+    const me = (await visitor.get('/api/auth/me')).json.user as { id: string };
+    assert.equal(me.id, user.id, 'which holds the browser\'s session now');
+    const sample = (await client(preview.app).post('/api/auth/open-preview', { workspace: 'member' })).json.user as { role: string; email: string };
+    for (const held of [user, sample, { role: 'member', email: 'Someone@Demo.Bioptime.Test' }, { role: 'coach', email: 'someone@example.com' }, { role: 'member', email: 'someone@example.com' }]) {
+      assert.equal(own(held), rules.ownMemberAccount(held), JSON.stringify(held));
+    }
+    assert.deepEqual([own(user), own(sample)], [true, false]);
+  } finally { await preview.app.close(); preview.db.close(); }
+});
+
+test('X-V2-3 the privacy page says when the registration page writes the portal\'s note: where any part of the portal opens without signing in, as the page does', async () => {
+  const privacy = await served('/privacy');
+  const at = privacy.indexOf('<h2>Cookies and browser storage</h2>');
+  assert.ok(at > 0);
+  const storage = privacy.slice(privacy.indexOf('<p>', at), privacy.indexOf('</p>', at) + 4);
+  assert.ok(storage.includes(' The portal also keeps a few notes in the browser\'s own storage, such as which workspace a tab has open. Where any part of the portal opens without signing in, the registration page writes one of them when it signs you in. None of this follows you to other websites.</p>'), storage);
+  assert.equal(storage.split('registration page').length - 1, 1, 'one sentence about it, with its condition');
+  // the page's own note writer, run as the server sends it, on a stand-in storage, with what each server really sends
+  const register = await served('/assets/register.js');
+  const writer = /\nfunction noteOwnAccount\(cfg, user\) \{\n[\s\S]*?\n\}\n/.exec(register);
+  assert.ok(writer, 'the page\'s note writer');
+  const run = new Function('window', 'cfg', 'user', `${writer[0]}\nnoteOwnAccount(cfg, user);`) as (w: unknown, cfg: unknown, user: unknown) => void;
+  async function registerOn(app: Awaited<ReturnType<typeof makeApp>>['app'], email: string) {
+    const visitor = client(app);
+    const config = (await visitor.get('/api/public/config')).json as { openPreview?: boolean; openPreviewWorkspaces?: string[]; termsVersion: string };
+    const r = await visitor.post('/api/auth/register', { name: 'Testy Storage', email, password: 'made-up-password-7', acceptTerms: true, acceptPrivacy: true, termsVersion: config.termsVersion });
+    assert.equal(r.status, 201);
+    const store = new Map<string, string>();
+    run({ localStorage: { setItem: (k: string, v: string) => { store.set(k, v); } } }, config, r.json.user);
+    return { config, note: store.get('bp.previewSession') ?? null, id: (r.json.user as { id: string }).id };
+  }
+  // no part of the portal opens without signing in (this file's server): no note
+  const plain = await registerOn(h.app, 'testy.storage@example.com');
+  assert.equal(plain.config.openPreview, undefined);
+  assert.equal(plain.note, null, 'nothing written where every part of the portal asks for a sign-in');
+  // one part only (the coach workspace) opens without signing in: the note all the same
+  const preview = await makeApp({ env: { OPEN_PREVIEW: '1', OPEN_PREVIEW_WORKSPACES: 'coach' } });
+  try {
+    const coachOnly = await registerOn(preview.app, 'testy.storage.coach@example.com');
+    assert.deepEqual([coachOnly.config.openPreview, coachOnly.config.openPreviewWorkspaces], [true, ['coach']]);
+    assert.ok(coachOnly.note, 'written where any part of the portal opens without signing in');
+    assert.equal((JSON.parse(coachOnly.note) as { uid: string }).uid, coachOnly.id);
+  } finally { await preview.app.close(); preview.db.close(); }
+});
+
+test('X-C4 a paused tab has a main heading: the paused bar\'s title, whatever the page under it still shows', () => {
+  const auth = portalSource('lib/auth.tsx');
+  const bar = auth.slice(auth.indexOf('{paused && <div data-open-preview="paused"'), auth.indexOf('</Ctx.Provider>;'));
+  assert.ok(bar.includes('<div className="bp-alert bp-alert-warning" role="alert">'), 'still the warning alert');
+  assert.ok(bar.includes('<div><b role="heading" aria-level={1}>This tab is paused</b>{paused.reason}<div className="bp-alert-actions">'), 'its title is a level-1 heading');
+  assert.equal(bar.split('role="heading"').length - 1, 1);
+});
+
+test('E5 the member\'s welcome and home pages say where the confirmation link is: in the email only where one is sent', async () => {
+  const rule = await portalModule('lib/confirmEmail.ts') as { confirmLinkFrom: (config: unknown) => 'email' | 'page' | 'outbox' | null };
+  // the settings this server really sends (a demonstration with the outbox: no email), and the other kinds of server
+  const sent = (await c.get('/api/public/config')).json as { emailDelivered: boolean; demo: boolean };
+  assert.deepEqual([sent.emailDelivered, sent.demo], [false, true]);
+  assert.equal(rule.confirmLinkFrom(sent), 'page');
+  assert.equal(rule.confirmLinkFrom({ ...sent, demo: false }), 'outbox', 'development mode: the outbox, which the people who run the server read');
+  assert.equal(rule.confirmLinkFrom({ ...sent, emailDelivered: true }), 'email');
+  assert.equal(rule.confirmLinkFrom({ ...sent, emailDelivered: true, demo: false }), 'email');
+  for (const unknown of [null, undefined, 'x', 7]) assert.equal(rule.confirmLinkFrom(unknown), null, 'nothing said before the settings are known');
+  // what the page promises in a demonstration holds: the confirmation page hands out the link (as verify.js asks for
+  // it) and the link confirms the address; and setup may be finished before that, as the server allows
+  const member = client(h.app);
+  assert.equal((await member.post('/api/auth/register', { name: 'Testy Confirm', email: 'testy.confirm@example.com', password: 'made-up-password-6', acceptTerms: true, acceptPrivacy: true, termsVersion: (sent as unknown as { termsVersion: string }).termsVersion })).status, 201);
+  assert.equal(((await member.get('/api/auth/me')).json.user as { state: string }).state, 'pending_verification');
+  for (const [step, data] of [['profile', {}], ['goals', { goals: [] }], ['programme_info', { seen: true }], ['how_it_works', { seen: true }], ['consents', { healthData: true, coachSharing: true, labConsent: true, marketing: false, version: 'web-test' }], ['done', {}]] as const) {
+    assert.equal((await member.post('/api/me/onboarding', { step, data })).status, 200, step);
+  }
+  assert.equal(((await member.get('/api/auth/me')).json.user as { state: string }).state, 'active', 'set up before the address was confirmed');
+  const link = await client(h.app).post('/api/auth/resend-verification', { email: 'testy.confirm@example.com' });
+  assert.equal(typeof link.json.demoToken, 'string', 'the confirmation page gets the link');
+  assert.equal((await client(h.app).post('/api/auth/verify-email', { token: link.json.demoToken })).status, 200);
+  assert.equal(((await member.get('/api/auth/me')).json.user as { emailVerified: boolean }).emailVerified, true);
+
+  // the pages: the words for each kind, the email's exactly as before
+  const welcome = portalSource('pages/client/Welcome.tsx');
+  assert.ok(welcome.includes("import { confirmLinkFrom } from '../../lib/confirmEmail';"));
+  assert.ok(welcome.includes('const confirmLink = confirmLinkFrom(config.data);'));
+  assert.ok(welcome.includes(`{d.member?.state === 'pending_verification' && confirmLink && <Alert kind="warning" title={d.demo ? 'Confirm your email' : 'Confirm your email first'}>{confirmLink === 'email' ? 'Use the link in the email we sent.' : confirmLink === 'page' ? <>This server sends no email: get your confirmation link on the <a className="bp-link" href="/verify">confirmation page</a>.</> : 'This server sends no email: the people who run it can find your confirmation link in its outbox.'} {d.demo ? 'In this demonstration you can finish setting up first.' : 'Setup continues once the address is confirmed.'}</Alert>}`));
+  assert.ok(welcome.includes("disabled={d.member?.state === 'pending_verification' && !d.demo}"), 'the button the demonstration line describes');
+  const home = portalSource('pages/client/ClientHome.tsx');
+  assert.ok(home.includes("const config = useApi(() => api.get('/public/config'), []);"));
+  assert.ok(home.includes(`{d.member?.state === 'pending_verification' && confirmLink && <Alert kind="warning" title="Confirm your email">Blood test bookings wait until your email address is confirmed. {confirmLink === 'email' ? <>Use the link in the email, or <a href="/verify">request it again</a>.</> : confirmLink === 'page' ? <>This server sends no email: get your confirmation link on the <a className="bp-link" href="/verify">confirmation page</a>.</> : 'This server sends no email: the people who run it can find your confirmation link in its outbox.'}</Alert>}`));
+  for (const [rel, src] of [['Welcome.tsx', welcome], ['ClientHome.tsx', home]] as const) assert.equal((src.match(/Use the link in the email/g) ?? []).length, 1, `${rel}: the email is named only where one is sent`);
+  // the confirmation page those lines link to is served
+  assert.match(await served('/verify'), /<h1>Confirm your email<\/h1>/);
+});
+
+test('E9 the phone sign-in page and the member activation page have the sign-in page\'s landmarks; the phone page follows a member\'s `next` by E8\'s rule', () => {
+  for (const rel of ['pages/auth/PhoneSignIn.tsx', 'pages/auth/MemberActivate.tsx']) {
+    const src = portalSource(rel);
+    assert.match(src, /<main className="authLayout">\n\s*<BrandMark3D className="authMark" hosted \/>\n\s*<div className="authCard bp-card">[\s\S]*?\n\s*<\/div>\n\s*<\/main>\n\s*<footer className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice\. <a href="\/privacy">Privacy<\/a> · <a href="\/terms">Terms<\/a> · <a href="\/contact">Support<\/a><\/footer>/, rel);
+    assert.doesNotMatch(src, /<div className="authLayout"|<p className="authFoot/, rel);
+  }
+  const phone = portalSource('pages/auth/PhoneSignIn.tsx');
+  assert.ok(phone.includes("import { memberNext } from '../../lib/ownAccount';"));
+  assert.match(phone, /const to = next \? memberNext\(next, window\.location\.origin\) : null;\n\s*if \(to\) \{ if \('app' in to\) nav\(to\.app, \{ replace: true \}\); else window\.location\.assign\(to\.page\); return; \}\n\s*nav\(ROLE_HOME\.member, \{ replace: true \}\);/);
+  assert.doesNotMatch(phone, /window\.location\.assign\(next\)|nav\(next[,)]/, 'no other way to `next`');
 });
 
 test('HS-R-01 the sign-in frame it changed has landmarks: the card in the main one, the small print in a footer', () => {
@@ -266,9 +519,10 @@ test('HS-R-01 every site link to "the account you made" asks for the own-account
   assert.equal(lead, 'Members, coaches and the Bioptime team each have their own sign-in. Pick yours: an account signs in only through its own door.');
   const reset = await served('/assets/reset-password.js');
   assert.match(reset, /if \(workspace === 'member' && opensWithoutSignIn\(cfg, workspace\)\) lines\.push\('On this server the member door opens a shared sample account\. To use your own account, sign in with the button below and this password\.'\);/);
-  // E3: a tab of a sample account takes the browser's one session back when the visitor returns to it (the portal's
-  // "One session for every tab"), so the promise names that too
-  assert.match(register, /if \(opensWithoutSignIn\(cfg, 'member'\)\) lines\.push\('On this server the member door opens a shared sample account\. Your own account stays open in this browser until you sign out, use another door or go back to a tab with a sample account open\. After that, sign in to it again with your password\.'\);/);
+  // E3: a tab of a sample account no longer takes the browser's one session back by itself from the visitor's own
+  // account (the portal's "One session for every tab", read in the E2 and E3 test below), so the promise names what
+  // does end it: signing out, or opening a shared account in its place
+  assert.match(register, /if \(opensWithoutSignIn\(cfg, 'member'\)\) lines\.push\('On this server the member door opens a shared sample account\. Your own account stays open in this browser until you sign out or open a shared account in its place, through another door or in another tab\. After that, sign in to it again with your password\.'\);/);
   assert.match(portalSource('lib/auth.tsx'), /const takeBack = useCallback\(async \(ws: Workspace, kind: OpenKind\) => \{/, 'the take-back the note describes is still there');
   // and the portal answers the address with the switch as any member sign-in page, under the portal's policy
   const r = await c.get('/login/client?account=own');
