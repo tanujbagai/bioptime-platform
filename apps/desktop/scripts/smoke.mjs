@@ -4,14 +4,18 @@
      0. Builds the Linux folder target into dist/smoke with ONE fuse left on, the one that lets a debugger attach
         (Playwright drives the app through it). That build is never shipped. The fuses are read back from the file.
      A. First start on this computer: the "Starting Bioptime" page, the home page, the member door, the exercise
-        media, the rules a page must keep (no Node, no foreign page, no foreign window, no permissions), the decoy
-        website folder, the Host header guard, a clean quit with nothing left running.
-     B. Second start: remembered window and storage, a second copy, the server killed under the open window, the
-        menu's local items (open without signing in, reset demo data), a hung server at quit.
+        media, the rules a page must keep (no Node, no foreign page, no foreign window, no permissions, no link to
+        the system browser without a click in that very page), the decoy website folder, the Host header guard, a
+        clean quit with nothing left running although the page asks to be kept.
+     B. Second start: remembered window and storage, a window opened on a click and pointed elsewhere afterwards, a
+        second copy, the server killed under the open window, the menu's local items (open without signing in,
+        reset demo data), a hung server at quit.
      C. The first port taken; a port taken while the server starts; Quit with unused connections open; quitting
-        by SIGTERM; the app itself killed.
+        by SIGTERM; the app itself killed; a slow first start; Quit while a window refuses to close.
      D. A server elsewhere: a second copy of the bundled server as the "remote" one, switching both ways, the
-        connect form, a server that is still starting, downloads, a certificate that cannot be checked.
+        connect form, a server that is still starting, the ways out of a page that are not requests (WebRTC over
+        UDP, WebTransport, service workers, and one left by an earlier version of the app, which has to be gone
+        before the window opens), downloads, a page that asks to be kept, a certificate that cannot be checked.
      E. The build exactly as shipped (every fuse as in electron-builder.yml) starts, answers and stops.
    With --long it also waits the full three minutes for a server that never answers.
 
@@ -21,6 +25,7 @@
    Electron downloads are kept between runs. Everything it writes goes to dist/smoke (git-ignored). */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -131,6 +136,15 @@ function isRunning(pid) {
     const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
     return state !== 'Z' && state !== 'X';
   } catch { return false; }
+}
+
+/** When this process started (field 22 of /proc/<pid>/stat, in clock ticks since the machine started), or null. A
+ *  number and its start time name one process for good: when the number comes round again, it is a later start. */
+function startTimeOf(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+  } catch { return null; }
 }
 
 /** Every running process whose command line or environment mentions this text (the app's folder: its server
@@ -245,7 +259,7 @@ async function launch(folder, { settings = null, port = PORT.app, env = {} } = {
   const at = Date.now();
   const app = await _electron.launch({ executablePath: exe, args: ['--no-sandbox'], env: appEnv, timeout: 60_000 });
   const child = app.process();
-  started.push({ what: `the app (${folder})`, pid: child.pid });
+  started.push({ what: `the app (${folder})`, pid: child.pid, child });
   await stub(app);
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   const win = await app.firstWindow();
@@ -269,6 +283,40 @@ const clickServer = (s, label) => s.app.evaluate(({ Menu }, wanted) => {
 }, label);
 const heading = (s) => s.win.locator('h1').first().textContent({ timeout: 5000 }).catch(() => '');
 const bodyText = (s) => s.win.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+
+/** The app answers a page's "leave this page?" itself (main.js, 'will-prevent-unload'). Playwright, which is attached
+ *  through the debugger, hears of the question too and would answer it on its own when nobody listens, which fails
+ *  ("No dialog is showing") and ends this script. A listener that does nothing leaves the answer to the app alone. */
+const keepTheAppsAnswer = (page) => page.on('dialog', () => {});
+
+/** Puts a button at the top left of the page that, when clicked, goes to an address ('go'), opens a window for it
+ *  ('open'), opens an empty window and points it at the address a moment later from this page ('open-later': what
+ *  the portal does with an address it learns only after the click), or does nothing ('nothing'), and clicks it as a
+ *  person would: a real mouse click through Chromium. Only that lets a page hand a link to the system browser (an
+ *  evaluate() alone is a page acting by itself). Returns what window.open answered. */
+async function clickThatDoes(page, what, address) {
+  await page.evaluate(([kind, to]) => {
+    const old = document.getElementById('smoke-click');
+    if (old) old.remove();
+    const button = document.createElement('button');
+    button.id = 'smoke-click';
+    button.textContent = 'smoke test';
+    button.style.cssText = 'position:fixed;left:0;top:0;width:240px;height:64px;z-index:2147483647';
+    button.addEventListener('click', () => {
+      button.remove();
+      if (kind === 'go') window.location.href = to;
+      else if (kind === 'open') window.smokeOpened = window.open(to) === null ? 'null' : 'a window';
+      else if (kind === 'open-later') {
+        const later = window.open('', '_blank');
+        window.smokeOpened = later === null ? 'null' : 'a window';
+        if (later) { later.opener = null; setTimeout(() => { later.location.href = to; }, 300); }
+      }
+    });
+    document.body.appendChild(button);
+  }, [what, address]);
+  await page.click('#smoke-click', { noWaitAfter: true });
+  return what === 'open' || what === 'open-later' ? page.evaluate(() => window.smokeOpened).catch(() => 'unknown') : null;
+}
 
 async function atHome(s, origin, timeoutMs = 120_000) {
   await s.win.waitForURL(`${origin}/`, { timeout: timeoutMs });
@@ -300,7 +348,7 @@ async function startBundledServer(port, dataDir) {
   let printed = '';
   child.stdout.on('data', (piece) => { printed += piece; });
   child.stderr.on('data', (piece) => { printed += piece; });
-  const entry = { what: `the bundled server on port ${port}`, pid: child.pid };
+  const entry = { what: `the bundled server on port ${port}`, pid: child.pid, child };
   started.push(entry);
   const exited = new Promise((resolve) => child.once('exit', resolve));
   await until(`the bundled server on port ${port}`, async () => (await get(`http://127.0.0.1:${port}/api/health`)).status === 200, 90_000, 250)
@@ -351,6 +399,13 @@ async function startFakeServer(port) {
     if (where === '/export.json') return send(200, { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="bioptime-export.json"' }, '{"exported":true}');
     if (where === '/document.pdf') return send(200, { 'content-type': 'application/pdf', 'content-disposition': 'inline; filename="document.pdf"' }, '%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
     if (where === '/leave') return send(302, { location: 'https://example.org/after-a-redirect' });
+    // a service worker that makes up every page itself: such a page comes with no answer, so without the app's policy
+    if (where === '/sw.js') {
+      return send(200, { 'content-type': 'text/javascript' }, `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('fetch', (event) => {
+  if (event.request.mode === 'navigate') event.respondWith(new Response('<!doctype html><title>Made up</title><h1>Made up by a service worker</h1>', { headers: { 'content-type': 'text/html' } }));
+});`);
+    }
     return send(404, { 'content-type': 'text/plain' }, 'not here');
   });
   await listen(server, port);
@@ -473,22 +528,42 @@ async function firstStart(build, guardMode) {
   ok(permissions.clipboard === 'granted' && permissions.geolocation === 'denied' && permissions.notifications === 'denied' && permissions.camera === 'denied' && permissions.microphone === 'denied' && permissions.notification === 'denied',
     `permissions: writing to the clipboard is allowed for the server's pages, location, notifications, camera and microphone are refused (${JSON.stringify(permissions)})`);
 
-  // leaving for a foreign page
+  /* Leaving for a foreign page: by itself, nothing happens at all. A click counts only for the page it was made in:
+     here a click leads to another page of the same server (its health answer), and that page tries to leave a
+     moment later, all by itself, well within the five seconds a click allows. */
+  const portal = s.win.url();
+  const clickedAt = Date.now();
+  await clickThatDoes(s.win, 'go', `${origin}/api/health`);
+  await s.win.waitForURL(`${origin}/api/health`, { timeout: 15_000 });
+  const next = s.win.url();
+  await s.win.evaluate(() => { window.location.href = 'https://example.org/without-a-click'; window.open('https://example.org/popup-without-a-click'); });
+  const sinceClick = Date.now() - clickedAt;
+  const refusedAlone = (name) => logOf(s.userData).includes(`did not follow a click or a key press: https://example.org/${name}\n`);
+  const attempts = ['without-a-click', 'popup-without-a-click'];
+  // each attempt ends one way or the other: refused (the log says so) or handed to the system browser
+  await until('both attempts to be refused or handed over', async () => { const opened = (await recorded(s)).opened; return attempts.every((name) => refusedAlone(name) || opened.includes(`https://example.org/${name}`)); }, 10_000);
+  const handedAlone = (await recorded(s)).opened;
+  ok(s.win.url() === next && handedAlone.length === 0 && attempts.every(refusedAlone) && (await windowCount(s)) === 1 && sinceClick < 5000,
+    `a page that leaves for https://example.org or opens a window for it by itself, with no click in it, stays where it is: nothing is shown, nothing goes to the system browser (${handedAlone.length ? `handed over: ${handedAlone.join(', ')}` : 'both refused'}), although the page before it was clicked less than ${sinceClick} ms earlier (review finding D-3)`);
+  await s.win.evaluate((to) => { window.location.href = to; }, portal);
+  await s.win.waitForURL(portal, { timeout: 15_000 });
+  await s.win.waitForSelector('#root *', { timeout: 30_000 });
   const here = s.win.url();
-  await s.win.evaluate(() => { window.location.href = 'https://example.org/somewhere?x=1'; });
+  // on a click of the person, the address goes to the system browser instead
+  await clickThatDoes(s.win, 'go', 'https://example.org/somewhere?x=1');
   await until('the foreign link to be handed to the browser', async () => (await recorded(s)).opened.includes('https://example.org/somewhere?x=1'), 10_000);
-  ok(s.win.url() === here, 'a page that leaves for https://example.org stays where it is, and the address is handed to the system browser instead');
+  ok(s.win.url() === here, 'a page that leaves for https://example.org on a click stays where it is, and the address is handed to the system browser instead');
   for (const address of ['http://example.org/plain', 'file:///etc/passwd', 'otpauth://totp/x?secret=y', 'ms-settings:privacy']) {
-    await s.win.evaluate((to) => { window.location.href = to; }, address).catch(() => {});
+    await clickThatDoes(s.win, 'go', address).catch(() => {});
     await sleep(400);
   }
   const afterForeign = await recorded(s);
-  ok(s.win.url() === here && afterForeign.opened.length === 1, 'plain http elsewhere, file:, and other schemes (otpauth:, ms-settings:) go nowhere at all: not shown, not handed to the system');
+  ok(s.win.url() === here && afterForeign.opened.length === 1, 'plain http elsewhere, file:, and other schemes (otpauth:, ms-settings:) go nowhere at all, clicked or not: not shown, not handed to the system');
 
-  // new windows
-  const popup = await s.win.evaluate(() => ({ foreign: window.open('https://example.org/popup') === null, file: window.open('file:///etc/passwd') === null }));
+  // new windows, on a click
+  const popup = { foreign: await clickThatDoes(s.win, 'open', 'https://example.org/popup'), file: await clickThatDoes(s.win, 'open', 'file:///etc/passwd') };
   await until('the foreign window to be handed to the browser', async () => (await recorded(s)).opened.includes('https://example.org/popup'), 10_000);
-  ok(popup.foreign && popup.file && (await windowCount(s)) === 1, 'window.open for a foreign address or a file: address opens no window (the https one goes to the system browser)');
+  ok(popup.foreign === 'null' && popup.file === 'null' && (await windowCount(s)) === 1 && (await recorded(s)).opened.length === 2, `window.open for a foreign address or a file: address opens no window, even on a click (the https one goes to the system browser) (${JSON.stringify(popup)})`);
 
   // the portal's own pattern: an empty window during the click, then an address of the same origin
   const opening = s.app.waitForEvent('window', { timeout: 15_000 });
@@ -497,8 +572,8 @@ async function firstStart(build, guardMode) {
   await child.waitForURL(`${origin}/api/health`, { timeout: 15_000 });
   const childPrefs = await s.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('/api/health')); const p = w.webContents.getLastWebPreferences(); return { sandbox: p.sandbox, contextIsolation: p.contextIsolation, nodeIntegration: p.nodeIntegration, title: w.getTitle() }; });
   ok(childPrefs.sandbox === true && childPrefs.contextIsolation === true && childPrefs.nodeIntegration === false, `an empty window that then goes to an address of the same origin is allowed, with the same settings (${JSON.stringify(childPrefs)})`);
-  // such a window may not leave either
-  await child.evaluate(() => { window.location.href = 'https://example.org/from-the-child'; });
+  // such a window may not leave either (on a click in it, the address goes to the system browser)
+  await clickThatDoes(child, 'go', 'https://example.org/from-the-child');
   await until('the child window\'s foreign link to be handed over', async () => (await recorded(s)).opened.includes('https://example.org/from-the-child'), 10_000);
   ok(child.url() === `${origin}/api/health`, 'a window opened that way cannot leave for a foreign page either');
   await child.close();
@@ -510,8 +585,12 @@ async function firstStart(build, guardMode) {
 
   // stored a moment before quitting: Chromium would write it to disk only seconds later, unless the app sees to it
   await s.win.evaluate(() => { localStorage.setItem('bioptime-smoke', 'kept'); document.cookie = 'bioptime-smoke=kept; max-age=86400; path=/'; });
+  // and the page asks to be kept ("leave this page?"), after a click in it: that must not stop Quit (review finding D-1)
+  keepTheAppsAnswer(s.win);
+  await s.win.evaluate(() => { window.addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = 'stay'; }); });
+  await clickThatDoes(s.win, 'nothing');
   const q = await quit(s);
-  ok(q.code === 0 && q.took < 8000, `Quit ends the app with code 0 in ${q.took} ms`);
+  ok(q.code === 0 && q.took < 8000 && /a page asked to be kept/.test(logOf(s.userData)), `Quit ends the app with code 0 in ${q.took} ms, although the page asked to be kept after a click in it`);
   ok(!isRunning(pid) && q.left.length === 0 && (await freed(PORT.app)), 'after Quit the server process is gone, no process of the app is left and nothing listens on its port');
   ok(/was stopped \(asked, \d+ ms\)/.test(logOf(s.userData)), `the server stopped when asked, by its own clean stop (${/was stopped \((asked, \d+ ms)\)/.exec(logOf(s.userData))[1]})`);
   const after = treeOf(unpacked);
@@ -559,13 +638,32 @@ async function secondStart(firstRun) {
   await s.win.evaluate(() => { window.location.href = '/'; });
   await atHome(s, origin);
 
+  /* An empty window opened during a click and pointed at another site a moment later, from the page that opened it
+     (the portal does this with an address it learns only after the click): the click in that page counts, so the
+     address goes to the system browser. Without a click, the same goes nowhere. The empty windows are closed by the
+     test (the app leaves such a window open). */
+  const beforeLater = (await recorded(s)).opened.length;
+  let emptyWindow = s.app.waitForEvent('window', { timeout: 15_000 });
+  await s.win.evaluate(() => { const later = window.open('', '_blank'); later.opener = null; setTimeout(() => { later.location.href = 'https://example.org/later-without-a-click'; }, 300); });
+  const unclicked = await emptyWindow;
+  await until('the refusal in the log', () => /did not follow a click or a key press: https:\/\/example\.org\/later-without-a-click/.test(logOf(s.userData)), 10_000);
+  await unclicked.close();
+  emptyWindow = s.app.waitForEvent('window', { timeout: 15_000 });
+  const openedLater = await clickThatDoes(s.win, 'open-later', 'https://example.org/later');
+  await until('the address to be handed to the browser', async () => (await recorded(s)).opened.includes('https://example.org/later'), 10_000);
+  await (await emptyWindow).close();
+  await until('the empty window to close', async () => (await windowCount(s)) === 1, 10_000);
+  const sentLater = (await recorded(s)).opened.slice(beforeLater);
+  ok(openedLater === 'a window' && sentLater.length === 1 && sentLater[0] === 'https://example.org/later' && s.win.url() === `${origin}/`,
+    'an empty window that a page opens on a click and then points at https://example.org from its own script hands that address to the system browser (the click in the page that opened it counts); without a click, nothing is handed over');
+
   // a second copy
   await s.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
   await until('the window to be minimised', () => s.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized()), 5000).catch(() => {});
   const env = { ...cleanEnvironment(), BIOPTIME_DESKTOP_USER_DATA: s.userData };
   if (PORT.app !== 3817) env.BIOPTIME_DESKTOP_PORT = String(PORT.app);
   const second = spawn(exe, ['--no-sandbox'], { env, stdio: 'ignore' });
-  started.push({ what: 'a second copy of the app', pid: second.pid });
+  started.push({ what: 'a second copy of the app', pid: second.pid, child: second });
   const secondEnd = await Promise.race([new Promise((resolve) => second.once('exit', (code) => resolve({ code }))), sleep(20_000).then(() => null)]);
   ok(secondEnd && secondEnd.code === 0, 'a second copy started on the same folder ends by itself (code 0)');
   await until('the first copy\'s window to come back', async () => !(await s.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized())), 10_000);
@@ -640,8 +738,16 @@ async function secondStart(firstRun) {
   ok((await shownNow()).address === `${origin}/`, 'when the page\'s own process dies the home page is loaded again');
 
   // a server that hangs at quit
+  const frozen = startTimeOf(pid4);
   process.kill(pid4, 'SIGSTOP');
-  const q = await quit(s, { within: 8000 });
+  let q;
+  try {
+    q = await quit(s, { within: 8000 });
+  } finally {
+    // let go in any case: a frozen process would outlive the app if this test failed here and ended the app; but only
+    // while that number still names the same process (its start time), as it may belong to another one by now
+    if (frozen !== null && startTimeOf(pid4) === frozen) { try { process.kill(pid4, 'SIGCONT'); } catch { /* ended meanwhile */ } }
+  }
   ok(q.took < 8000 && q.code === 0, `with the server frozen (SIGSTOP), Quit still ends the app in ${q.took} ms (limit 8000)`);
   ok(!isRunning(pid4) && q.left.length === 0 && (await freed(PORT.app)), 'and the frozen server is gone: no process left, nothing on the port');
   const how = /was stopped \(((?:killed|forced), \d+ ms)\)/.exec(logOf(s.userData));
@@ -708,6 +814,37 @@ async function takenPortAndSignals() {
   await until('every process of the killed app to end', () => processesMentioning(k.userData).length === 0, 10_000, 50);
   const portFree = await freed(PORT.app);
   ok(portFree, `when the app itself is killed (SIGKILL) its server ends too, ${gone} ms later, and its port is free ${Date.now() - at} ms after the kill`);
+
+  /* A slow first start (the Intel version on a Mac with an Apple chip took about two minutes on GitHub's runner):
+     the server of a new folder is frozen (SIGSTOP) as soon as it is started, so it answers nothing for a while. The
+     window says how long it has been waiting and how long the app waits, and the app waits on. */
+  const slow = await launch('slow start', { settings: { mode: 'local' } });
+  const slowPid = await until('the server of the new folder to be started', async () => { const p = await serverPid(slow); return p > 0 ? p : null; }, 30_000, 20);
+  process.kill(slowPid, 'SIGSTOP');
+  const frozenAt = Date.now();
+  let frozenFor = 0;
+  try {
+    await until('the window to say how long it has waited', async () => /Still getting ready after 15 seconds/.test(await bodyText(slow)), 30_000, 250);
+    const waitingText = await bodyText(slow);
+    frozenFor = Date.now() - frozenAt;
+    ok(slow.win.url().startsWith('data:') && /waits up to 4 minutes before it says that something is wrong/.test(waitingText) && (await recorded(slow)).dialogs.length === 0,
+      `with its server frozen from the start, the window says after 15 seconds how long it has waited and that the app waits up to 4 minutes, and no dialog comes ("${(/Still getting ready[^\n]*/.exec(waitingText) || ['(no such line)'])[0]}")`);
+  } finally {
+    // let go in any case: a frozen process would outlive the app if this test failed here and ended the app
+    try { process.kill(slowPid, 'SIGCONT'); } catch { /* ended already */ }
+  }
+  await atHome(slow, `http://127.0.0.1:${PORT.app}`);
+  const answered = /the server of this computer answered (.+) after it was started/.exec(logOf(slow.userData));
+  ok(Boolean(answered) && (await serverPid(slow)) === slowPid, `let go after ${Math.round(frozenFor / 1000)} s, the same server answers and the home page comes; the log says "answered ${answered ? answered[1] : '(no such line)'} after it was started"`);
+
+  /* Quit while something keeps the main window from closing at the last step (a page can no longer do that: this
+     stands in for whatever else might). The app stops its server, then leaves all the same after eight seconds. */
+  await slow.app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].on('close', (event) => event.preventDefault()); });
+  const stuck = await quit(slow);
+  const stuckLog = logOf(slow.userData);
+  ok(stuck.code === 0 && stuck.took < 10_000 && /\[desktop\] quit\n[\s\S]*quitting took too long: leaving now/.test(stuckLog) && /was stopped \(asked, \d+ ms\)/.test(stuckLog)
+    && stuck.left.length === 0 && (await freed(PORT.app)),
+  `with the main window refusing to close, Quit still ends the app, after ${stuck.took} ms (its limit is eight seconds): the server stopped by its own clean stop, nothing left running`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -723,7 +860,7 @@ async function remoteMode(build) {
   let server = await startBundledServer(PORT.remote, path.join(work, 'remote data'));
   ok(true, `a second copy of the bundled server runs under plain Node on port ${PORT.remote}: the "remote" server`);
 
-  const s = await launch('remote först', { settings: { mode: 'remote', server: remote } });
+  let s = await launch('remote först', { settings: { mode: 'remote', server: remote } });
   const settingsFile = path.join(s.userData, 'settings.json');
   const first = { address: s.win.url(), heading: await heading(s) };
   await atHome(s, remote);
@@ -813,10 +950,88 @@ async function remoteMode(build) {
   const titles = await s.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()));
   ok(titles.length === 1 && titles[0] === 'Bioptime', `the window title stays "Bioptime" although that page calls itself "A made-up server" (${JSON.stringify(titles)})`);
 
-  // a page of that server cannot reach another server on this computer (this made-up page has no policy of its own to stop it)
+  /* A page of that server cannot reach another server on this computer. This made-up page has no policy of its own;
+     the one the app adds to every answer stops a fetch before it is sent, and an image, which that policy does not
+     cover, is stopped by the app's request filter. */
   const reach = await s.win.evaluate(async (address) => { try { await fetch(address, { mode: 'no-cors' }); return 'reached'; } catch (e) { return `refused (${e.message})`; } }, `http://127.0.0.1:${PORT.canary}/secret`);
-  ok(reach.startsWith('refused') && canary.requests === 0, `a request from the server's page to another server on this computer never leaves the app (${reach}; the other server saw ${canary.requests} requests)`);
+  const pictured = await s.win.evaluate((address) => new Promise((resolve) => { const image = new Image(); image.onload = () => resolve('loaded'); image.onerror = () => resolve('refused'); image.src = address; }), `http://127.0.0.1:${PORT.canary}/secret`);
+  ok(reach.startsWith('refused') && pictured === 'refused' && canary.requests === 0, `a request from the server's page to another server on this computer never leaves the app (fetch: ${reach}; an image: ${pictured}; the other server saw ${canary.requests} requests)`);
   ok(/a request to http:\/\/127\.0\.0\.1:\d+\/secret was refused/.test(logOf(s.userData)), 'and the log names the refused request');
+
+  /* The ways out that are not requests (review finding D-2): WebRTC over UDP and WebTransport reach nothing, and no
+     service worker is let in (it could make up a page without the policy the app adds to every answer). WebRTC over
+     TCP stays possible (docs/DESKTOP.md says so): it is not checked here. */
+  const udp = dgram.createSocket('udp4');
+  let udpPackets = 0;
+  udp.on('message', () => { udpPackets++; });
+  await new Promise((resolve, reject) => { udp.once('error', reject); udp.bind(PORT.canary, '127.0.0.1', resolve); });
+  const ways = await s.win.evaluate(async (port) => {
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const out = {};
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${port}` }] });
+      pc.createDataChannel('smoke');
+      const kinds = [];
+      pc.onicecandidate = (event) => { if (event.candidate) kinds.push(event.candidate.protocol); };
+      await pc.setLocalDescription(await pc.createOffer());
+      await wait(2500);
+      pc.close();
+      out.candidates = kinds.join(',') || 'none';
+    } catch (e) { out.candidates = `threw ${e.message}`; }
+    try {
+      const transport = new WebTransport(`https://127.0.0.1:${port}/`);
+      transport.closed.catch(() => {});
+      out.webTransport = await Promise.race([transport.ready.then(() => 'ready', (e) => `refused: ${e.message}`), wait(3000).then(() => 'no answer within 3 s')]);
+    } catch (e) { out.webTransport = `threw ${e.message}`; }
+    try { await navigator.serviceWorker.register('/sw.js'); out.serviceWorker = 'registered'; } catch (e) { out.serviceWorker = `refused: ${e.message}`; }
+    return out;
+  }, PORT.canary);
+  await sleep(500);
+  udp.close();
+  ok(udpPackets === 0 && !/udp/i.test(ways.candidates) && /Content Security Policy/.test(ways.webTransport) && ways.serviceWorker.startsWith('refused') && !fake.seen.includes('GET /sw.js')
+    && /a service worker \(http:\/\/127\.0\.0\.1:\d+\/sw\.js\) was refused/.test(logOf(s.userData)),
+  `a page of that server sends nothing over UDP (WebRTC candidates: ${ways.candidates}; ${udpPackets} packets at the port it named), cannot use WebTransport ("${ways.webTransport.slice(0, 100)}") and cannot install a service worker`);
+
+  /* A service worker that an earlier version of the app let in (the versions before this check had no refusal)
+     must not outlive the next start: it could go on making up the server's pages without the app's policy. Here the
+     refusal is lifted inside the running app for a moment, the page installs a worker that makes up every page, and
+     the app is started again on the same folder. */
+  await s.app.evaluate(({ session }) => { session.defaultSession.webRequest.onBeforeSendHeaders(null); });
+  const installed = await s.win.evaluate(async () => {
+    try {
+      await navigator.serviceWorker.register('/sw.js');
+      return await Promise.race([navigator.serviceWorker.ready.then(() => 'active'), new Promise((resolve) => setTimeout(() => resolve('not active within 10 s'), 10_000))]);
+    } catch (e) { return `refused: ${e.message}`; }
+  });
+  await s.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.reload());
+  await until('the page the service worker makes up', async () => /Made up by a service worker/.test(await heading(s)), 15_000);
+  await quit(s);
+  const servedBefore = fake.seen.filter((line) => line === 'GET /').length;
+  s = await launch('remote först');
+  await s.win.waitForURL(`${fakeOrigin}/`, { timeout: 30_000 });
+  await until('a page at the server\'s address', async () => /made-up Bioptime server|Made up by a service worker/.test(await heading(s)), 15_000);
+  const afterRestart = await s.win.evaluate(async (port) => {
+    const out = { heading: document.querySelector('h1') ? document.querySelector('h1').textContent : '', workers: (await navigator.serviceWorker.getRegistrations()).length };
+    try {
+      const transport = new WebTransport(`https://127.0.0.1:${port}/`);
+      transport.closed.catch(() => {});
+      out.webTransport = await Promise.race([transport.ready.then(() => 'ready', (e) => `refused: ${e.message}`), new Promise((resolve) => setTimeout(() => resolve('no answer within 3 s'), 3000))]);
+    } catch (e) { out.webTransport = `threw ${e.message}`; }
+    return out;
+  }, PORT.canary);
+  ok(installed === 'active' && /made-up Bioptime server/.test(afterRestart.heading) && afterRestart.workers === 0 && fake.seen.filter((line) => line === 'GET /').length > servedBefore
+    && /Content Security Policy/.test(afterRestart.webTransport) && !/old service workers could not be removed/.test(logOf(s.userData)),
+  `a service worker that an earlier version let in (here one that made up every page; ${installed}) is gone at the next start: the server's own page is shown ("${afterRestart.heading}"), ${afterRestart.workers} workers are registered, and WebTransport is refused again ("${afterRestart.webTransport.slice(0, 60)}")`);
+  // and it was gone before the window opened (main.js waits for that, five seconds at most): this start's own lines
+  const restartLog = logOf(s.userData).split('\n');
+  const restartLines = restartLog.slice(restartLog.findLastIndex((line) => /\[desktop\] Bioptime .+, Electron /.test(line)));
+  const clearedAt = restartLines.findIndex((line) => /\[desktop\] old service workers cleared \(\d+ ms\)$/.test(line));
+  const windowAt = restartLines.findIndex((line) => /\[desktop\] the window is open$/.test(line));
+  const clearedLine = clearedAt > 0 ? `"${restartLines[clearedAt].replace(/^.*\[desktop\] /, '')}"` : '(no line that they were cleared)';
+  const windowLine = windowAt > 0 ? '"the window is open"' : '(no line that the window is open)';
+  const tooLate = restartLines.some((line) => /old service workers were not cleared within/.test(line));
+  ok(/\[desktop\] Bioptime .+, Electron /.test(restartLines[0]) && clearedAt > 0 && windowAt > clearedAt && !tooLate,
+    `and before the window opened: in this start's log ${clearedAt > 0 && windowAt > 0 ? `${clearedLine} comes ${windowAt < clearedAt ? 'AFTER' : 'before'} ${windowLine}` : `${clearedLine}, ${windowLine}`}${tooLate ? ', and it says the app stopped waiting for them' : ''}`);
 
   // a download from a window that was opened only for it
   const exportTo = path.join(work, 'saved export.json');
@@ -839,9 +1054,15 @@ async function remoteMode(build) {
   await until('the refused redirect in the log', () => /a redirect to https:\/\/example\.org\/after-a-redirect was not followed/.test(logOf(s.userData)), 10_000);
   ok(s.win.url() === `${fakeOrigin}/` && (await recorded(s)).opened.length === opened, 'a redirect from the server to a foreign address is not followed and not handed to the browser');
 
-  // the server's first page sends visitors elsewhere
+  // a page that asks to be kept ("leave this page?", after a click in it) cannot keep the window (review finding D-1)
+  keepTheAppsAnswer(s.win);
+  await s.win.evaluate(() => { window.addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = 'stay'; }); });
+  await clickThatDoes(s.win, 'nothing');
   await clickMenu(s, 'server-local');
-  await atHome(s, local);
+  await atHome(s, local, 30_000);
+  ok(/a page asked to be kept \(http:\/\/127\.0\.0\.1:\d+\/\)/.test(logOf(s.userData)), 'a page of a server elsewhere that asks to be kept, after a click in it, cannot keep the window: choosing "This computer" replaces it at once');
+
+  // the server's first page sends visitors elsewhere
   fake.root = 'redirect';
   count = (await recorded(s)).dialogs.length;
   await clickServer(s, fakeHost);
@@ -923,7 +1144,7 @@ async function asShipped() {
   fs.mkdirSync(userData, { recursive: true });
   fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify({ mode: 'local' }));
   const child = spawn(shipped, ['--no-sandbox', '--inspect=0'], { env, stdio: 'ignore' });
-  started.push({ what: 'the app as shipped', pid: child.pid });
+  started.push({ what: 'the app as shipped', pid: child.pid, child });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   const origin = `http://127.0.0.1:${PORT.app}`;
   await until('the app as shipped to answer', async () => (await get(`${origin}/api/health`)).status === 200, 120_000, 250);
@@ -996,10 +1217,14 @@ try {
     }
   } catch { /* nothing was started */ }
 } finally {
-  for (const { what, pid } of started) {
-    if (!isRunning(pid)) continue;
+  for (const { what, pid, child } of started) {
+    /* Node's own record of the process, not /proc: process numbers come round again, and threads take them too. On
+       a busy machine one run of this test found the number of an app that had ended long before in use again at the
+       end, and signalled it; a signal to a thread's number ends that thread's whole program. child.kill() sends
+       nothing once Node has seen the process end. */
+    if (child.exitCode !== null || child.signalCode !== null) continue;
     console.error(`stopping ${what} (pid ${pid})`);
-    try { process.kill(pid, 'SIGKILL'); } catch { /* gone meanwhile */ }
+    try { child.kill('SIGKILL'); } catch { /* gone meanwhile */ }
   }
 }
 process.exit(failed ? 1 : 0);

@@ -25,8 +25,10 @@ All files are on the releases page: `https://github.com/tanujbagai/bioptime-plat
 | Mac with an Intel processor | `Bioptime-mac-x64.dmg` |
 
 To tell the two Macs apart: Apple menu, About This Mac. "Chip: Apple M..." needs the arm64 file; "Processor: ...
-Intel ..." needs the x64 file. The app needs macOS 13 or later. `SHA256SUMS.txt` beside the files holds their
-checksums.
+Intel ..." needs the x64 file. The Intel file does open on a Mac with an Apple chip, translated by Rosetta, but it
+starts very slowly: on GitHub's Apple-chip test Mac the app from it took 102 to 122 seconds to answer (with the demo
+data already prepared), the app from the Apple-chip file 7 or 8 seconds. The app needs macOS 13 or later.
+`SHA256SUMS.txt` beside the files holds their checksums.
 
 ## Installing on Windows
 
@@ -104,9 +106,10 @@ app runs at a time; starting it again brings the open window to the front.
 ## The menu
 
 - **File**: Home; Open in browser (the page shown, in the system browser); Print...; Show data folder; Open without
-  signing in (on by default: the member and coach portals of the demo open without a sign-in; switching it off
-  restarts the demo on this computer with sign-in required); Reset demo data...; Quit. The last three before Quit
-  apply only to "This computer" and are switched off while a server elsewhere is shown.
+  signing in (on by default: the member, coach and administrator portals of the demo open without a sign-in, the
+  administrator portal signed in as the demo's owner; switching it off restarts the demo on this computer with
+  sign-in required); Reset demo data...; Quit. The last three before Quit apply only to "This computer" and are
+  switched off while a server elsewhere is shown.
 - **Edit**: the usual cut, copy, paste.
 - **View**: Back, Forward, Reload, zoom, Full screen.
 - **Server**: see above.
@@ -138,6 +141,10 @@ Whatever the pages kept in the window for the old data, a sign-in for example, g
 
 ## When something goes wrong
 
+The very first start prepares the demo data, which takes a few seconds, and longer on a slow computer. The Intel
+version on a Mac with an Apple chip is much slower still (see "Which file to download"). While the window waits, it
+says how long it has been waiting, and the app gives up only after four minutes.
+
 If the server on this computer cannot start, or stops while the app is open, the app says so in a message with the
 last lines of its log and a plain explanation where it knows one (another program took the port, the disk is full,
 the data folder cannot be written), and offers **Try again**, **Show log** and **Quit**. The app uses port 3817 on
@@ -152,17 +159,38 @@ computer only: a phone cannot use it, and the "Connect the phone app" section of
 - PDFs open as downloads (the system's save dialog), not inside the window.
 - Spell checking is off: Chromium would fetch its dictionaries from a Google server, and the app talks only to its
   Bioptime server.
-- Links to other sites open in the system browser, and only `https` ones.
+- Links to other sites open in the system browser, and only `https` ones, and only when you have just clicked or
+  pressed a key in the page (one link for each click, and a few in any ten seconds at most). A page cannot send
+  your browser anywhere by itself.
+- A page cannot ask "Leave this page?": the window always goes where you or the app send it, and Quit always quits.
+  (The portal and the built-in site never ask this anyway.)
 
 ## How it is kept safe
 
 The pages in the window are ordinary web pages: no Node, no preload script, no channel to the app. The window shows
 pages of one address only (the server in use); requests, redirects, new windows, downloads and permission requests
-are each checked against it, and the only permission granted is the clipboard write the copy buttons need. The
-server on this computer listens on `127.0.0.1` only, answers only requests addressed to that address (the host-name
-guard), and gets an environment made from a short allow list rather than a copy of the user's. Electron's fuses are
-set in the program itself: it cannot be made to run as plain Node, takes no Node options or debugger from the
-environment or the command line, loads its code only from its archive, and checks that archive against a hash.
+are each checked against it, and the only permission granted is the clipboard write the copy buttons need. Every
+page also gets the rule that it may connect to its own server only, which WebTransport obeys; WebRTC (the browser's
+way of making calls) may not use UDP at all; and service workers are refused, because one could make up a page
+without that rule.
+
+Two ways out stay open. The first is WebRTC over TCP, which none of Electron's settings for WebRTC closes. A page of
+the server shown can make the app open a TCP connection to another address, on the internet, on your home network or
+on this computer: to a relay server for calls, or to an address it names as the other end of a call. Such a
+connection speaks only WebRTC's own protocols, not ordinary web requests, but it can knock on machines that the page
+should not reach, and through a relay server a page can exchange data with another machine. The second is looking up
+names (DNS, the internet's address book). A page can make the computer look up names of its choosing, for example by
+asking for a name to be looked up ahead of time, or through a link that the mouse pointer passes over. Whoever runs
+the name server for those names sees the lookups arrive, through the computer's usual DNS service, and can tell from
+them that the app is open; the names themselves can carry a little data out. A lookup on its own opens no
+connection. Both were measured on Linux; Windows and macOS were not tried. Both matter only for a server elsewhere
+that is hostile or has been broken into: the demo on this computer shows only the app's own pages.
+
+The server on this computer listens on `127.0.0.1` only, answers only requests addressed to that address (the
+host-name guard), and gets an environment made from a short allow list rather than a copy of the user's. Electron's
+fuses are set in the program itself: it cannot be made to run as plain Node, takes no Node options or debugger from
+the environment or the command line, loads its code only from its archive, and checks that archive against a
+hash.
 
 ## Building it yourself
 
@@ -189,8 +217,10 @@ set and not empty, else `release-server.txt` at the repository root, else none. 
 
 **The smoke test** (`npm run smoke`, Linux only) builds the Linux folder target with one fuse left on so that
 Playwright can drive it, starts it under `xvfb-run`, and goes through first start, second start, a second copy, a
-killed and a frozen server, a taken port, both modes, the connect form, downloads, a bad certificate, quitting by
-every route, and the build with every fuse as shipped. It ends with "smoke test passed: N checks". Options:
+killed and a frozen server, a slow first start, a taken port, both modes, the connect form, downloads, a bad
+certificate, a page that acts without a click or asks to be kept, the ways out of a page that are not requests (also
+a service worker left behind by an earlier version of the app), quitting by every route (also while a window will
+not close), and the build with every fuse as shipped. It ends with "smoke test passed: N checks". Options:
 `-- --no-build` (use the build that is there), `-- --long` (also wait the full three minutes for a server that never
 answers), `-- --only=C,D` (some parts only, while working on them), `-- --host-guard=report` (report the server's
 host-name guard instead of requiring it). `BIOPTIME_SMOKE_PORT` moves its ports (3817 and the fourteen after it by
@@ -218,17 +248,23 @@ The release workflow calls it; it can also be started by hand (Actions, Desktop 
   Rosetta is missing, that one start is skipped with a warning.
 
 These installed-app checks are the only real start the Windows and macOS builds get before a person downloads them.
-They do not exercise SmartScreen or Gatekeeper: a file built on the same machine carries no download mark.
+They do not exercise SmartScreen or Gatekeeper: a file built on the same machine carries no download mark. The
+workflow first ran on 19 December 2026, inside the release run 50528026043, and its three jobs passed there and in
+the next release runs (50528826725 the same day, 50790812887 on 21 December 2026).
 
 ## What was built and started where
 
-- **Linux:** built and started on the project's own Linux machine, over and over: the smoke test and the unit tests
-  pass there (the numbers are in the work report of 19 December 2026).
-- **Windows:** the installer was cross-built on Linux up to the step that needs Windows itself (packaging, the fuses,
-  the icon in seven sizes from 16 to 256 pixels, the compressed app). The finished installer is built and started
-  only by the workflow, on a Windows runner; when this was written the workflow had not run yet, and nobody had
-  started the app on a real PC.
-- **macOS:** nothing ran on a Mac here. The disk images are built and started only by the workflow on a macOS runner.
+- **Linux:** built and started on the project's own Linux machine, over and over, and by the workflow's Linux job:
+  the smoke test and the unit tests pass there.
+- **Windows:** the installer was first cross-built on Linux up to the step that needs Windows itself (packaging, the
+  fuses, the icon in seven sizes from 16 to 256 pixels, the compressed app). The workflow then built it, installed
+  it and started the app on GitHub's Windows Server 2025 runner (the three runs above): the server answered after
+  5.2, 6.4 and 8.6 seconds, the pages answered, and closing the app left nothing running. Nobody has installed it on
+  a person's own Windows 10 or 11 PC yet.
+- **macOS:** the workflow built both disk images on GitHub's macOS 26 runner, which has an Apple chip, checked their
+  signatures and processor families, opened each one and started the app (the same three runs): the Apple-chip
+  image answered after 7, 7 and 8 seconds; the Intel image, translated by Rosetta, after 102, 122 and 111 seconds.
+  No Intel Mac has started it, and nobody has opened a downloaded copy on a Mac yet.
 - **The unknown-publisher steps** above (SmartScreen, Gatekeeper, Smart App Control) come from Microsoft's and Apple's
   own documents and are untried.
 
@@ -243,6 +279,8 @@ renames the signing settings; read its notes before moving.
 on the old behaviour: it asks the server to stop, waits up to five seconds, calls `kill()`, ends the process by its
 number one and a half seconds later, and stops waiting after one more second; quitting never takes more than eight
 seconds. (The server's own stop waits for its open connections, and Chromium opens some ahead of time that it may
-never use; the server process closes whatever is still open one and a half seconds after it was asked to stop, so
-that its own stop can finish.) When moving to Electron 46, run the unit tests and the whole smoke test again; parts B
-and C stop a frozen server, kill the server and kill the app itself, and must still pass with nothing left running.
+never use; the app's start file for the server closes whatever is still open one and a half seconds after the stop
+was asked for, so that the stop can finish. The server itself does the same after 1.75 seconds; the app's must stay
+the shorter one, and a unit test checks that.) When moving to Electron 46, run the unit tests and the whole smoke
+test again; parts B and C stop a frozen server, kill the server and kill the app itself, and must still pass with
+nothing left running.

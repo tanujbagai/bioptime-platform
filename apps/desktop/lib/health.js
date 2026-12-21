@@ -5,7 +5,8 @@
    and NOT "starting": true: a hosted server answers {"ok":true,"starting":true} from a small stand-in while it
    prepares its demo data, and the real pages are not there yet. Everything else means "not yet": a free host that is
    waking up answers 502, 503 or 504, or a loading page of its own, for about a minute. The caller keeps asking until
-   its time is up, and the last reading says what to tell the person. No Electron here. */
+   its time is up, and the last reading says what to tell the person; while the server of this computer gets ready,
+   startingLines() says what the window shows. No Electron here. */
 'use strict';
 
 /** Reads one answer: { state, detail }.
@@ -57,4 +58,28 @@ function describeLastReading(last) {
   return `${text}.`;
 }
 
-module.exports = { readHealthAnswer, waitUntilReady, describeLastReading };
+/** A length of time as a person says it: "45 seconds", "1 minute", "2 minutes 30 seconds". */
+function inWords(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  const parts = [];
+  if (minutes) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  if (seconds || !minutes) parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+  return parts.join(' ');
+}
+
+/** What the "Starting Bioptime" page says while the server of this computer gets ready. A first start prepares the
+ *  demo data; on a slow computer that takes longer, and the Intel version running translated on a Mac with an Apple
+ *  chip took about two minutes on GitHub's runner, so after fifteen seconds the page also says how long it has been
+ *  and how long the app waits (`limitMs`). The wording changes only every fifteen seconds, so the page is not drawn again
+ *  at every question to the server. `translated`: the app runs translated (main.js reads it from Electron). */
+function startingLines(elapsedMs, { translated = false, limitMs = 0 } = {}) {
+  const lines = ['The demo on this computer is getting ready. The very first start takes a few seconds longer, because it prepares the demo data.'];
+  if (translated) lines.push('This is the Intel version of Bioptime on a Mac with an Apple chip, so it runs translated and starts slowly. The Apple-chip version (Bioptime-mac-arm64.dmg, on the downloads page) starts much faster.');
+  const shown = Math.floor(Math.max(0, elapsedMs) / 15_000) * 15_000;
+  if (shown > 0) lines.push(`Still getting ready after ${inWords(shown)}. On a slow computer the first start takes longer${limitMs > 0 ? `; the app waits up to ${inWords(limitMs)} before it says that something is wrong` : ''}.`);
+  return lines;
+}
+
+module.exports = { readHealthAnswer, waitUntilReady, describeLastReading, inWords, startingLines };

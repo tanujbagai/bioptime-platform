@@ -1,5 +1,5 @@
 /* Tests of lib/health.js: reading an answer to GET /api/health, waiting for a server with a clock that is not real,
-   and the sentence a person is shown when the time is up. */
+   the sentence a person is shown when the time is up, and what the starting page says meanwhile. */
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -96,4 +96,34 @@ test('the sentence for the person names what was seen last', () => {
   assert.equal(describeLastReading({ state: 'error', error: 'ERR_CONNECTION_REFUSED' }), 'No answer came from the address (ERR_CONNECTION_REFUSED).');
   assert.equal(describeLastReading(readHealthAnswer(503, '')), "The server's host answered 503 (it may still be waking up).");
   assert.equal(describeLastReading(readHealthAnswer(200, '{"ok":true,"starting":true}')), 'The server is preparing its demonstration data.');
+});
+
+test('a length of time in words', () => {
+  const { inWords } = require('../lib/health.js');
+  assert.equal(inWords(0), '0 seconds');
+  assert.equal(inWords(1000), '1 second');
+  assert.equal(inWords(45_000), '45 seconds');
+  assert.equal(inWords(60_000), '1 minute');
+  assert.equal(inWords(61_000), '1 minute 1 second');
+  assert.equal(inWords(150_000), '2 minutes 30 seconds');
+  assert.equal(inWords(240_000), '4 minutes');
+  assert.equal(inWords(-5), '0 seconds');
+});
+
+test('while the server of this computer gets ready, the page says for how long, every fifteen seconds', () => {
+  const { startingLines } = require('../lib/health.js');
+  const first = 'The demo on this computer is getting ready. The very first start takes a few seconds longer, because it prepares the demo data.';
+  assert.deepEqual(startingLines(0), [first]);
+  assert.deepEqual(startingLines(14_999, { limitMs: 240_000 }), [first]);
+  assert.deepEqual(startingLines(15_000, { limitMs: 240_000 }), [first, 'Still getting ready after 15 seconds. On a slow computer the first start takes longer; the app waits up to 4 minutes before it says that something is wrong.']);
+  // the wording stays the same between two steps, so the page is not drawn again at every question
+  assert.deepEqual(startingLines(29_999, { limitMs: 240_000 }), startingLines(15_000, { limitMs: 240_000 }));
+  assert.match(startingLines(95_000, { limitMs: 240_000 })[1], /^Still getting ready after 1 minute 30 seconds\./);
+  assert.match(startingLines(20_000)[1], /the first start takes longer\.$/);
+  // the Intel version on a Mac with an Apple chip says so from the start, and which file starts faster
+  const translated = startingLines(0, { translated: true });
+  assert.equal(translated.length, 2);
+  assert.match(translated[1], /Intel version of Bioptime on a Mac with an Apple chip/);
+  assert.match(translated[1], /Bioptime-mac-arm64\.dmg/);
+  assert.equal(startingLines(31_000, { translated: true, limitMs: 240_000 }).length, 3);
 });

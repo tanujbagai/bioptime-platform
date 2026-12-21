@@ -131,3 +131,73 @@ test('at most three hand-overs to the browser in any ten seconds', () => {
   t = 10_000;
   assert.equal(mayGo(), true);
 });
+
+test('every answer gets the policy "connect to your own origin only", beside whatever policy it had', () => {
+  assert.equal(rules.PAGE_POLICY, "connect-src 'self'");
+  assert.deepEqual(rules.withPagePolicy({ 'content-type': ['text/html'] }), { 'content-type': ['text/html'], 'Content-Security-Policy': ["connect-src 'self'"] });
+  // the server's own policy stays exactly as it was, and both apply
+  assert.deepEqual(rules.withPagePolicy({ 'content-security-policy': ["default-src 'self'; frame-ancestors 'none'"], 'X-Other': ['1'] }),
+    { 'content-security-policy': ["default-src 'self'; frame-ancestors 'none'", "connect-src 'self'"], 'X-Other': ['1'] });
+  assert.deepEqual(rules.withPagePolicy({ 'Content-Security-Policy': 'a single value' }), { 'Content-Security-Policy': ['a single value', "connect-src 'self'"] });
+  assert.deepEqual(rules.withPagePolicy(undefined), { 'Content-Security-Policy': ["connect-src 'self'"] });
+  // the headers passed in are not changed
+  const given = { 'content-security-policy': ['x'] };
+  rules.withPagePolicy(given);
+  assert.deepEqual(given, { 'content-security-policy': ['x'] });
+  // the PDF rule and the policy together, as main.js uses them
+  assert.deepEqual(rules.withPagePolicy(rules.pdfAsDownload({ 'content-type': ['application/pdf'] })), { 'content-type': ['application/pdf'], 'Content-Disposition': ['attachment'], 'Content-Security-Policy': ["connect-src 'self'"] });
+});
+
+test('the request for a service worker\'s script is recognised by its header, and nothing else is', () => {
+  assert.equal(rules.isServiceWorkerScript({ 'Service-Worker': 'script' }), true);
+  assert.equal(rules.isServiceWorkerScript({ 'service-worker': ['script'], Accept: '*/*' }), true);
+  for (const other of [{}, { Accept: 'text/html' }, { 'Service-Worker-Navigation-Preload': 'true' }, { 'X-Service-Worker': 'script' }, { 'Service-Worker': 'scripted' }, undefined, null, 'Service-Worker: script']) {
+    assert.equal(rules.isServiceWorkerScript(other), false, JSON.stringify(other));
+  }
+});
+
+test('the input that counts as the person doing something: a button or a key going down, a tap, a finger lifted', () => {
+  for (const type of ['mouseDown', 'rawKeyDown', 'keyDown', 'gestureTap', 'touchEnd', 'pointerUp']) assert.equal(rules.countsAsGesture({ type }), true, type);
+  for (const type of ['mouseMove', 'mouseUp', 'mouseEnter', 'mouseLeave', 'mouseWheel', 'keyUp', 'char', 'contextMenu', 'gestureScrollBegin', 'gestureScrollUpdate', 'touchStart', 'touchMove', 'pointerMove', 'undefined']) {
+    assert.equal(rules.countsAsGesture({ type }), false, type);
+  }
+  assert.equal(rules.countsAsGesture({ type: 'rawKeyDown', keyCode: 'Escape' }), false);
+  assert.equal(rules.countsAsGesture({ type: 'keyDown', key: 'Escape' }), false);
+  assert.equal(rules.countsAsGesture({ type: 'keyDown', keyCode: 'Enter' }), true);
+  assert.equal(rules.countsAsGesture(undefined), false);
+});
+
+test('a page hands one address to the browser for each click or key press, within five seconds of it', () => {
+  let t = 1000;
+  const gestures = rules.gestureTracker(5000, () => t);
+  const page = {};
+  const other = {};
+  // nothing yet: no hand-over, however often a page asks
+  assert.equal(gestures.take(page), false);
+  gestures.saw(page, { type: 'mouseMove' });
+  gestures.saw(page, { type: 'mouseWheel' });
+  assert.equal(gestures.take(page), false);
+  // a click: one address may go, not two
+  gestures.saw(page, { type: 'mouseDown' });
+  t += 50;
+  assert.equal(gestures.take(other), false, 'a click in one page does not count for another');
+  assert.equal(gestures.take(page), true);
+  assert.equal(gestures.take(page), false);
+  // a key press counts too, for five seconds and not a moment longer
+  gestures.saw(page, { type: 'rawKeyDown', keyCode: 'Enter' });
+  t += 5000;
+  assert.equal(gestures.take(page), true);
+  gestures.saw(page, { type: 'mouseDown' });
+  t += 5001;
+  assert.equal(gestures.take(page), false);
+  assert.equal(gestures.take(page), false);
+  // a click that took the window to another page counts no more for the page that arrived
+  gestures.saw(page, { type: 'mouseDown' });
+  gestures.forget(page);
+  assert.equal(gestures.take(page), false);
+  // nothing goes wrong with something that is not a page
+  gestures.saw(null, { type: 'mouseDown' });
+  gestures.forget(null);
+  assert.equal(gestures.take(null), false);
+  assert.equal(gestures.take(undefined), false);
+});

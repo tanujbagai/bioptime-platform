@@ -18,7 +18,13 @@
 import diagnostics from 'node:diagnostics_channel';
 import { pathToFileURL } from 'node:url';
 
-/** How long the server's own stop may wait for its connections to end by themselves (a request under way). */
+/** How long the server's own stop may wait for its connections to end by themselves (a request under way).
+ *  It must stay SHORTER than STOP_GRACE_MS of the server (defined once, somewhere in apps/api/src; 1750 ms when
+ *  this was written), after which the server closes the leftover connections itself. The server sets its clock
+ *  first, as this file hands the stop on; Node then runs the two in the order they fall due, so this one goes first
+ *  only while it is shorter. The smoke test (part C) requires this file's own line "closing N connection(s) still
+ *  open" in the log, so it would fail if the server went first, although the stop itself would still finish.
+ *  test/stopGrace.test.js checks the order, with at least 100 ms between the two. */
 const CONNECTIONS_GRACE_MS = 1500;
 
 const bundle = process.argv[2];

@@ -76,9 +76,20 @@ function decidePermission(permission, requestingAddress, allowedOrigin) {
 }
 
 /** A network request from one of the app's windows (or from the app's own health check). Pages of the allowed
- *  origin load everything from that origin (the server's content policy says so), so any other host is refused: a
- *  page that was tampered with cannot talk to another server, to a device on the home network or to this computer.
- *  `origins` holds the allowed origin and, while the app is still connecting, the one it is asking. */
+ *  origin load everything from that origin (the server's content policy says so), so any other host is refused:
+ *  fetch, forms, images, frames, WebSocket, EventSource and the requests of workers. `origins` holds the allowed
+ *  origin and, while the app is still connecting, the one it is asking.
+ *  Requests are not the only way out of a page, and the others never come here. WebTransport obeys the policy
+ *  every answer gets (PAGE_POLICY below); WebRTC is kept off UDP altogether (main.js). Two things stay open, and
+ *  no rule here can close them. WebRTC over TCP: a page can still make the app open a TCP connection to a relay
+ *  (TURN) server, or to an address it names as the other end of a call, on any host and port, on the home network
+ *  and on this computer too. Such a connection speaks WebRTC's own protocols, not requests, but through a relay a
+ *  page can still exchange data with another machine. And name lookups (DNS): a page can make the computer look up
+ *  host names of its choosing, through a dns-prefetch hint, the name of a relay server, or a link the pointer
+ *  passes over (the Bioptime server's own answers say "X-DNS-Prefetch-Control: off", which stops that last one;
+ *  another server's need not). Whoever runs the name server for those names sees the lookups, and the names can
+ *  carry a little data; a lookup alone opens no connection. Both were measured with Electron 45.8.2 on Linux
+ *  (docs/DESKTOP.md, "How it is kept safe"). */
 function decideRequest(address, origins) {
   let url;
   try { url = new URL(String(address)); } catch { return false; }
@@ -117,6 +128,30 @@ function pdfAsDownload(headers) {
   return changed;
 }
 
+/** The content policy the app adds to every answer a window gets: a page may connect to its own origin only.
+ *  WebTransport opens connections of its own that never pass decideRequest, but it obeys this policy. The server's
+ *  pages already carry the same rule; the app adds it to every answer of every server, because a server elsewhere
+ *  may not. Several policies all apply, so whatever policy the server sent stays in force beside this one. */
+const PAGE_POLICY = "connect-src 'self'";
+
+/** The response headers with PAGE_POLICY added (headers as Electron gives them: any letter case, each value a
+ *  list). An existing Content-Security-Policy header keeps its values and gets this one as one more. */
+function withPagePolicy(headers) {
+  const changed = { ...(headers && typeof headers === 'object' ? headers : {}) };
+  const key = Object.keys(changed).find((name) => name.toLowerCase() === 'content-security-policy');
+  if (key === undefined) changed['Content-Security-Policy'] = [PAGE_POLICY];
+  else changed[key] = [...[].concat(changed[key]), PAGE_POLICY];
+  return changed;
+}
+
+/** Is this the request for a service worker's script? Chromium marks it "Service-Worker: script". The app refuses
+ *  those: a service worker can make up a whole page without any answer of the server, and such a page would not
+ *  carry PAGE_POLICY. Neither the portal nor the built-in site has one. */
+function isServiceWorkerScript(requestHeaders) {
+  if (!requestHeaders || typeof requestHeaders !== 'object') return false;
+  return Object.entries(requestHeaders).some(([name, value]) => name.toLowerCase() === 'service-worker' && /\bscript\b/i.test([].concat(value).join(',')));
+}
+
 /** At most `limit` hand-overs to the system browser in any `windowMs`: a page that keeps trying to leave must not
  *  fill the person's browser with tabs. Returns a function that says whether one more may go now. */
 function externalLimiter(limit = 3, windowMs = 10_000, now = Date.now) {
@@ -130,4 +165,33 @@ function externalLimiter(limit = 3, windowMs = 10_000, now = Date.now) {
   };
 }
 
-module.exports = { originOf, mayOpenExternally, decideNavigation, decideFrameNavigation, mayStay, decideRedirect, decideWindowOpen, decidePermission, decideRequest, decideDownload, pdfAsDownload, externalLimiter };
+/** The input events that count as the person doing something in a page, as a browser counts them before it lets a
+ *  page open a window: a mouse button or a key going down (not Escape), a tap, a finger or pen lifted. Moving the
+ *  pointer, scrolling and letting go of a key do not count. `input` is an input event as Electron reports it. */
+const GESTURE_EVENTS = new Set(['mouseDown', 'rawKeyDown', 'keyDown', 'gestureTap', 'touchEnd', 'pointerUp']);
+function countsAsGesture(input) {
+  if (!input || !GESTURE_EVENTS.has(input.type)) return false;
+  return input.keyCode !== 'Escape' && input.key !== 'Escape';
+}
+
+/** Remembers, page by page, when the person last did something in it (countsAsGesture), so that a page hands an
+ *  address to the system browser only as the answer to a click or a key press, never by itself. One click or key
+ *  press lets one address go, within `withinMs` of it (a browser allows a page five seconds after a click to open
+ *  a window), and a click is forgotten when the window moves on to another page (forget), as a browser forgets it
+ *  too. A page is any object (main.js uses its webContents); nothing is kept once a page is gone. */
+function gestureTracker(withinMs = 5000, now = Date.now) {
+  const last = new WeakMap();
+  const isPage = (page) => Boolean(page) && typeof page === 'object';
+  return {
+    saw(page, input) { if (isPage(page) && countsAsGesture(input)) last.set(page, now()); },
+    take(page) {
+      if (!isPage(page) || !last.has(page)) return false;
+      const at = last.get(page);
+      last.delete(page);
+      return now() - at <= withinMs;
+    },
+    forget(page) { if (isPage(page)) last.delete(page); },
+  };
+}
+
+module.exports = { originOf, mayOpenExternally, decideNavigation, decideFrameNavigation, mayStay, decideRedirect, decideWindowOpen, decidePermission, decideRequest, decideDownload, pdfAsDownload, PAGE_POLICY, withPagePolicy, isServiceWorkerScript, externalLimiter, countsAsGesture, gestureTracker };

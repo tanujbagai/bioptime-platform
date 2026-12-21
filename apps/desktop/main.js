@@ -14,10 +14,14 @@
    The rules, in short. A page gets no Node, no preload script and no channel to this program (there are no
    ipcMain handlers at all). The window shows pages of ONE origin, the server in use; requests, navigations,
    redirects, new windows, downloads and permission requests are each checked against it. Other https links go to
-   the system browser. A certificate that fails is never accepted: this file has no certificate handler, so
-   Electron's refusal stands. The app keeps no password and fills in none: signing in is the page's business. */
+   the system browser, and only when the person has just clicked or pressed a key in the page. WebRTC may not use
+   UDP, every answer carries a policy that WebTransport obeys, and service workers are refused; what remains open
+   is WebRTC over TCP, and the name lookups (DNS) a page asks for (lib/navigation.js, decideRequest, says what both
+   mean). No page can keep the window: a "leave this page?" handler stops neither a change of page nor Quit. A
+   certificate that fails is never accepted: this file has no certificate handler, so Electron's refusal stands. The
+   app keeps no password and fills in none: signing in is the page's business. */
 'use strict';
-const { app, BrowserWindow, Menu, dialog, shell, session, net, screen, utilityProcess } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, session, net, screen, utilityProcess, webContents } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -26,19 +30,26 @@ const { readServerAddress, hostOf, decideMode, serverChoices } = require('./lib/
 const { CappedLog } = require('./lib/cappedLog.js');
 const { serverEnvironment } = require('./lib/childEnv.js');
 const { resetDataFolder } = require('./lib/dataFolder.js');
-const { readHealthAnswer, waitUntilReady, describeLastReading } = require('./lib/health.js');
+const { readHealthAnswer, waitUntilReady, describeLastReading, inWords, startingLines } = require('./lib/health.js');
 const { menuTemplate } = require('./lib/menu.js');
 const rules = require('./lib/navigation.js');
 const { messagePage, connectFormPage, readConnectSubmission } = require('./lib/pages.js');
 const { PORTS_TRIED, portCandidates, choosePort, firstPortFrom, isPortFree } = require('./lib/ports.js');
 const { readableLines, explainEnd } = require('./lib/serverOutput.js');
+const { clearOldServiceWorkers } = require('./lib/serviceWorkers.js');
 const { loadSettings, saveSettings } = require('./lib/settings.js');
 const { stopChild } = require('./lib/shutdown.js');
 const { initialBounds, MINIMUM_SIZE } = require('./lib/windowBounds.js');
 
 const TITLE = 'Bioptime';
 const RELEASES_PAGE = 'https://github.com/tanujbagai/bioptime-platform/releases/latest';
-const LOCAL_WAIT = { everyMs: 250, askMs: 2000, totalMs: 90_000 };
+/* How long the app waits for the server of this computer, counted from the moment it starts that server. A first
+   start prepares the demo data: a few seconds here, but the Intel version on a Mac with an Apple chip runs
+   translated (on GitHub's Apple-chip runner its start took 102 to 122 seconds before the server answered, with
+   the data already there), and a slow computer can be slower still. Waiting four minutes costs nothing while the
+   window says how long it has been (lib/health.js, startingLines); giving up too early would stop a server that was
+   nearly ready, and Try again would start the preparation anew. */
+const LOCAL_WAIT = { everyMs: 250, askMs: 2000, totalMs: 240_000 };
 const REMOTE_WAIT = { everyMs: 3000, askMs: 6000, totalMs: 180_000 };
 const QUIT_CEILING_MS = 8000;
 const MAX_CHILD_WINDOWS = 8;
@@ -83,6 +94,9 @@ let refusedRequests = 0;
 let lastLaunch = null; // { mark, port } of the latest server start: the error dialog shows what it printed
 let pageCrashes = [];
 const mayHandOver = rules.externalLimiter();
+const gestures = rules.gestureTracker(); // when the person last clicked or pressed a key in each page
+// the Intel version on a Mac with an Apple chip: it starts slowly, and the starting page says why
+const translated = process.platform === 'darwin' && app.runningUnderARM64Translation === true;
 
 /* Where the app stands.
    allowedOrigin  the origin whose pages the windows may show; null while one of the app's own pages is up
@@ -264,7 +278,9 @@ async function startLocal() {
   state.pendingOrigin = null;
   state.failure = null;
   lastLaunch = null;
-  await showMessage('Starting Bioptime', ['The demo on this computer is getting ready. The very first start takes a few seconds longer, because it prepares the demo data.']);
+  const waiting = { translated, limitMs: LOCAL_WAIT.totalMs };
+  let told = startingLines(0, waiting);
+  await showMessage('Starting Bioptime', told);
   await stopLocal();
   if (ended(r)) return;
   if (earlierServerAlive()) { failLocal(r, EARLIER_SERVER_ALIVE); return; }
@@ -274,8 +290,19 @@ async function startLocal() {
   if (ended(r)) return;
   if (port === null) { failLocal(r, `None of the ports ${first} to ${first + PORTS_TRIED - 1} is free on this computer.`); return; }
   const local = launchServer(port);
+  const launched = Date.now();
+  const askOnce = askLocal(port);
   const result = await waitUntilReady({
-    ask: askLocal(port),
+    ask: async () => {
+      const reading = await askOnce();
+      // a start that takes longer than usual: the page says for how long, now and then (lib/health.js)
+      const lines = startingLines(Date.now() - launched, waiting);
+      if (!ended(r) && reading.state !== 'ready' && lines.join('\n') !== told.join('\n')) {
+        told = lines;
+        showMessage('Starting Bioptime', lines);
+      }
+      return reading;
+    },
     everyMs: LOCAL_WAIT.everyMs,
     totalMs: LOCAL_WAIT.totalMs,
     halt: () => (ended(r) ? 'superseded' : local.exited ? 'exited' : null),
@@ -285,9 +312,10 @@ async function startLocal() {
   if (!result.ready) {
     failLocal(r, result.halted === 'exited'
       ? 'The server on this computer ended before it was ready.'
-      : `The server on this computer did not answer within ${LOCAL_WAIT.totalMs / 1000} seconds. ${describeLastReading(result.last)}`);
+      : `The server on this computer did not answer within ${inWords(LOCAL_WAIT.totalMs)}. ${describeLastReading(result.last)}`);
     return;
   }
+  log.line(`the server of this computer answered ${inWords(Date.now() - launched)} after it was started`);
   local.ready = true;
   const shown = await showServer(r, local.origin);
   if (!shown.ok) failLocal(r, shown.reason);
@@ -537,11 +565,26 @@ function showAbout() {
 }
 
 /** Hands an address to the system browser: only after lib/navigation.js has read it (https, or plain http to the
- *  app's own server), and for links a page asked for, only a few in any ten seconds. */
-function openExternally(address, byThePerson = false) {
+ *  app's own server). `page` is the page that asked for it, or null for the app's own menu items. A page's link
+ *  goes only as the answer to a click or a key press of the person in that page, one address for each, and only a
+ *  few in any ten seconds: a page cannot send the person's browser anywhere by itself. */
+function openExternally(address, page = null) {
   if (!rules.mayOpenExternally(address, state.allowedOrigin)) { log.line(`not handed to the browser: ${brief(address)}`); return; }
-  if (!byThePerson && !mayHandOver()) { log.line(`too many links in a row, not handed to the browser: ${brief(address)}`); return; }
+  if (page) {
+    if (!gestures.take(page)) { log.line(`not handed to the browser, as it did not follow a click or a key press: ${brief(address)}`); return; }
+    if (!mayHandOver()) { log.line(`too many links in a row, not handed to the browser: ${brief(address)}`); return; }
+  }
   shell.openExternal(address).catch((e) => log.line(`the browser could not be opened (${e && e.message})`));
+}
+
+/** The page whose click a navigation answers: the frame that started it when there is one (the portal opens an
+ *  empty window during a click and then points it somewhere from its own page), else the page itself. */
+function pageThatStarted(contents, details) {
+  const frame = details && details.initiator;
+  if (frame) {
+    try { const from = webContents.fromFrame(frame); if (from && !from.isDestroyed()) return from; } catch { /* gone meanwhile */ }
+  }
+  return contents;
 }
 
 function openInBrowser() {
@@ -552,7 +595,7 @@ function openInBrowser() {
     const at = new URL(contents.getURL());
     if (at.origin === state.allowedOrigin) address = `${at.origin}${at.pathname}`; // without the query: it may hold a token
   } catch { /* the home page will do */ }
-  openExternally(address, true);
+  openExternally(address);
 }
 
 function goHome() {
@@ -583,7 +626,7 @@ function refreshMenu() {
     'reset-demo-data': resetDemoData,
     'server-local': () => { if (state.mode === 'local' && !state.failure) refreshMenu(); else chooseLocal(); },
     'server-connect': openConnectWindow,
-    'downloads-page': () => openExternally(RELEASES_PAGE, true),
+    'downloads-page': () => openExternally(RELEASES_PAGE),
     about: showAbout,
   };
   const attach = (items) => {
@@ -615,7 +658,7 @@ function onNavigate(contents, details) {
   const verdict = rules.decideNavigation(details.url, state.allowedOrigin);
   if (verdict === 'allow') return;
   details.preventDefault();
-  if (verdict === 'external') openExternally(details.url);
+  if (verdict === 'external') openExternally(details.url, pageThatStarted(contents, details));
   else log.line(`a page tried to leave for ${brief(details.url)}: refused`);
 }
 
@@ -648,7 +691,7 @@ function onWindowOpen(contents, details) {
   if (verdict === 'allow' && childWindows().length < MAX_CHILD_WINDOWS) {
     return { action: 'allow', overrideBrowserWindowOptions: { width: 980, height: 760, minWidth: MINIMUM_SIZE.width, minHeight: MINIMUM_SIZE.height, title: TITLE, backgroundColor: '#FFFFFF', autoHideMenuBar: true, webPreferences: { ...PAGE_PREFERENCES } } };
   }
-  if (verdict === 'external') openExternally(details.url);
+  if (verdict === 'external') openExternally(details.url, contents);
   else log.line(`a new window for ${brief(details.url)} was refused`);
   return { action: 'deny' };
 }
@@ -682,6 +725,18 @@ function showContextMenu(contents, params) {
 /** Every page of every window gets the same rules, whoever opened it. */
 function guard(contents) {
   if (!app.isPackaged && contents.getType() === 'remote') return; // the developer tools, which only an unpackaged copy can open
+  // No page can keep the window. A "leave this page?" handler (beforeunload) would otherwise make Electron cancel,
+  // without a word, every change of page and every close: the app could neither show another page nor quit.
+  contents.on('will-prevent-unload', (event) => {
+    event.preventDefault();
+    log.line(`a page asked to be kept (${brief(contents.getURL())}); it was left all the same`);
+  });
+  // WebRTC never sends UDP (its connections bypass the request rules below; lib/navigation.js, decideRequest)
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+  // the clicks and key presses of the person: only they let a page hand a link to the system browser, and a click
+  // counts for the page it was made in, not for the next one
+  contents.on('input-event', (event, input) => gestures.saw(contents, input));
+  contents.on('did-navigate', () => gestures.forget(contents));
   contents.on('will-attach-webview', (event) => event.preventDefault());
   contents.on('will-frame-navigate', (details) => onNavigate(contents, details));
   contents.on('will-redirect', (details) => onRedirect(contents, details));
@@ -692,7 +747,8 @@ function guard(contents) {
   contents.setWindowOpenHandler((details) => onWindowOpen(contents, details));
 }
 
-/** The rules that belong to the browser session rather than to one page. */
+/** The rules that belong to the browser session rather than to one page. Resolves once the session holds no
+ *  service worker of an earlier run, or after five seconds at most (lib/serviceWorkers.js). */
 function setUpSession() {
   const ses = session.defaultSession;
   // No spelling help. On Windows and Linux Chromium fetches a dictionary from a Google server as soon as a
@@ -717,10 +773,18 @@ function setUpSession() {
   ses.setPermissionCheckHandler((contents, permission, requestingOrigin) => rules.decidePermission(permission, requestingOrigin, state.allowedOrigin));
   ses.setDevicePermissionHandler(() => false);
 
-  // a PDF is saved rather than shown (lib/navigation.js, pdfAsDownload, says why)
+  // every answer carries the policy "connect to your own origin only", which WebTransport obeys; and a PDF is saved
+  // rather than shown (lib/navigation.js, PAGE_POLICY and pdfAsDownload, say why)
   ses.webRequest.onHeadersReceived((details, callback) => {
     const asDownload = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame' ? rules.pdfAsDownload(details.responseHeaders) : null;
-    callback(asDownload ? { responseHeaders: asDownload } : {});
+    callback({ responseHeaders: rules.withPagePolicy(asDownload || details.responseHeaders) });
+  });
+
+  // no service workers: one could make up a page without any answer, so without that policy (lib/navigation.js)
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (!rules.isServiceWorkerScript(details.requestHeaders)) { callback({}); return; }
+    log.line(`a service worker (${brief(details.url)}) was refused`);
+    callback({ cancel: true });
   });
 
   // downloads: only files of the server in use, saved where the person says
@@ -742,6 +806,10 @@ function setUpSession() {
     item.setSavePath(target);
     item.once('done', (done, how) => log.line(`download ${how}: ${path.basename(target)}`));
   });
+
+  // a service worker that an earlier version of the app let in would still be there: it goes before any page loads,
+  // and the window waits for that five seconds at most (lib/serviceWorkers.js says why)
+  return clearOldServiceWorkers(ses, { log: (text) => log.line(text) });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -756,6 +824,8 @@ function createMainWindow() {
     webPreferences: { ...PAGE_PREFERENCES },
   });
   if (maximised) mainWindow.maximize();
+  // the log tells a start that never got this far (nothing on the screen) from one that did
+  log.line('the window is open');
   const window = mainWindow;
   const remember = () => {
     if (window.isDestroyed() || window.isMinimized() || window.isFullScreen()) return;
@@ -774,7 +844,7 @@ function createMainWindow() {
 
 function start() {
   log = new CappedLog(logFile, { tailLines: 300 });
-  log.line(`Bioptime ${app.getVersion()} (commit ${build.commit}) on ${process.platform} ${process.arch}, Electron ${process.versions.electron}`);
+  log.line(`Bioptime ${app.getVersion()} (commit ${build.commit}) on ${process.platform} ${process.arch}${translated ? ' (translated: the Intel version on an Apple chip)' : ''}, Electron ${process.versions.electron}`);
   settings = loadSettings(settingsFile);
 
   process.on('uncaughtException', (error) => {
@@ -802,7 +872,7 @@ function start() {
 
   /* Quitting: hide the windows, ask the local server to stop and wait for it (lib/shutdown.js needs at most 7.5
      seconds), then go. Whatever happens, the app is gone after eight seconds, and a utility process does not
-     outlive it. */
+     outlive it. A page cannot stop it (see guard(): 'will-prevent-unload'). */
   app.on('before-quit', (event) => {
     if (readyToQuit) return;
     event.preventDefault();
@@ -810,7 +880,11 @@ function start() {
     quitting = true;
     run.controller.abort();
     for (const w of BrowserWindow.getAllWindows()) w.hide();
+    // The ceiling stays set until the app is really on its way out ('will-quit'), not only until the server has
+    // stopped: if anything still kept a window from closing at the last step, the app would otherwise go on running
+    // with no window, and every later start would only bring that hidden window back.
     const ceiling = setTimeout(() => { log.line('quitting took too long: leaving now'); log.close(); app.exit(0); }, QUIT_CEILING_MS);
+    app.once('will-quit', () => { clearTimeout(ceiling); log.close(); });
     // Chromium writes what pages stored (a sign-in cookie, their saved choices) to disk some seconds late:
     // have it written now, so that quitting right after signing in does not lose the sign-in
     let written = Promise.resolve();
@@ -819,17 +893,15 @@ function start() {
       written = session.defaultSession.cookies.flushStore().catch(() => {});
     }
     Promise.all([stopLocal().catch(() => {}), written]).then(() => {
-      clearTimeout(ceiling);
       saveNow();
       log.line('quit');
-      log.close();
       readyToQuit = true;
       app.quit();
     });
   });
 
-  app.whenReady().then(() => {
-    setUpSession();
+  app.whenReady().then(async () => {
+    await setUpSession();
     refreshMenu();
     createMainWindow();
     const first = decideMode(settings, build.defaultServer);
