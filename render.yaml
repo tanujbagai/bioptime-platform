@@ -18,8 +18,9 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /api/health # answered from the first seconds of a start, and never behind the preview gate
-    # a push that changes the server builds it and starts it again (the demo data then starts afresh); a push that
-    # changes only other parts of the repository (the phone app, the desktop app, documents) does not
+    # with Render connected to GitHub (docs/HOSTING.md, step 2), a push that changes the server builds it and starts it
+    # again (the demo data then starts afresh); a push that changes only other parts of the repository (the phone app,
+    # the desktop app, documents) does not
     autoDeployTrigger: commit
     buildFilter:
       paths:

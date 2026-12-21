@@ -117,9 +117,10 @@ const schema = z.object({
   // demo mode none of these helpers exists, whatever this says.
   DEMO_STAFF_HELPERS: z.string().trim().default(''),
   // The preview gate (api/http/previewGate.ts): one shared password in front of everything this server answers, for a
-  // demo on a public address. Unset, empty or only spaces = no gate. Set, it must be at least 8 characters long or the
-  // server does not start. A visitor gives it on the gate's own page (a cookie follows); the phone app and scripts
-  // send it with the user name PREVIEW_GATE_USER as HTTP Basic credentials, in X-Bioptime-Gate or Authorization.
+  // demo on a public address. Unset, empty or only spaces = no gate. Set, it must be at least 12 characters long or the
+  // server does not start (GATE_PASSWORD_MIN below says why). A visitor gives it on the gate's own page (a cookie
+  // follows); the phone app and scripts send it with the user name PREVIEW_GATE_USER as HTTP Basic credentials, in
+  // X-Bioptime-Gate or Authorization.
   PREVIEW_GATE_PASSWORD: z.string().trim().default(''),
   PREVIEW_GATE_USER: z.string().trim().default('bioptime'),
   // The host-name guard (api/http/hostGuard.ts): the host:port values this server answers to, comma separated, for
@@ -127,6 +128,16 @@ const schema = z.object({
   // sets it (api/hosted/environment.ts). Unset or empty = every host name is answered, as before.
   ALLOWED_HOSTS: z.string().trim().default(''),
 });
+
+/** The shortest preview password the server takes. The gate takes ten wrong passwords from each address (an IPv6
+ *  address by its /64 network) in ten minutes and keeps count of 10,000 addresses at once, so someone guessing from
+ *  thousands of networks can try about 100,000 passwords in ten minutes. A short or common password falls to that; a
+ *  long one, best a few random words, does not. That count is the only limit across addresses: while it is full, the
+ *  gate refuses every address it does not hold, a minute at a time and the right password included, which shuts out
+ *  the phone app (it sends the password with every request) and browsers without the gate cookie until entries run
+ *  out (api/http/previewGate.ts WrongAttempts). A tighter limit would shut out the testers sooner, so the length is
+ *  what stops the guessing. */
+export const GATE_PASSWORD_MIN = 12;
 
 /** One entry of ALLOWED_HOSTS: a host name or an address (IPv6 in square brackets), then an optional port. */
 const ALLOWED_HOST = /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::\d{1,5})?$/;
@@ -195,7 +206,7 @@ export function loadConfig(overrides: Partial<Record<keyof z.infer<typeof schema
   // Both values are kept in one Unicode form, as they are compared (api/http/previewGate.ts)
   const gatePassword = c.PREVIEW_GATE_PASSWORD.normalize('NFKC').trim();
   const gateUser = c.PREVIEW_GATE_USER.normalize('NFKC').trim() || 'bioptime';
-  if (gatePassword && [...gatePassword].length < 8) throw new Error('PREVIEW_GATE_PASSWORD is shorter than 8 characters: choose a longer preview password, or leave it empty to run without the preview gate');
+  if (gatePassword && [...gatePassword].length < GATE_PASSWORD_MIN) throw new Error(`PREVIEW_GATE_PASSWORD is shorter than ${GATE_PASSWORD_MIN} characters: choose a longer preview password (a few random words), or leave it empty to run without the preview gate`);
   if (gatePassword && /[\u0000-\u001f\u007f]/.test(gatePassword)) throw new Error('PREVIEW_GATE_PASSWORD contains a line break, a tab or another control character: set it again as one line of plain text');
   if (gatePassword && /[:\u0000-\u001f\u007f]/.test(gateUser)) throw new Error('PREVIEW_GATE_USER must not contain a colon or a control character (the name and the password travel together as name:password)');
   // the host-name guard: exact host:port values only, so a typing mistake stops the start instead of opening the guard

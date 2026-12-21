@@ -308,15 +308,16 @@ test('configuration: both guards are off unless their variable is set; a blank p
   assert.deepEqual(plain.allowedHosts, []);
   for (const blank of ['', ' ', '   ', '\t', ' \n ']) assert.equal(config({ PREVIEW_GATE_PASSWORD: blank, PREVIEW_GATE_USER: 'someone' }).previewGate, null, JSON.stringify(blank));
   assert.equal(config({ PREVIEW_GATE_USER: 'someone' }).previewGate, null, 'a user name alone turns nothing on');
-  assert.deepEqual(config({ PREVIEW_GATE_PASSWORD: 'eight ch' }).previewGate, { user: 'bioptime', password: 'eight ch' }, 'eight characters, and the user name the documents give');
+  assert.deepEqual(config({ PREVIEW_GATE_PASSWORD: 'twelve chars' }).previewGate, { user: 'bioptime', password: 'twelve chars' }, 'twelve characters, and the user name the documents give');
   assert.deepEqual(config({ PREVIEW_GATE_PASSWORD: '  a password with spaces around it \n', PREVIEW_GATE_USER: '  tester ' }).previewGate, { user: 'tester', password: 'a password with spaces around it' });
   for (const blank of ['', '   ']) assert.equal(config({ PREVIEW_GATE_PASSWORD: 'a long password', PREVIEW_GATE_USER: blank }).previewGate?.user, 'bioptime', 'a blank user name is the usual one');
 });
 
-test('configuration: a preview password shorter than 8 characters refuses to start, and no message repeats a password', () => {
-  for (const short of ['1', 'seven77', ' seven77 ', 'e\u0301e\u0301e\u0301e\u0301abc', '\u{1F512}\u{1F512}\u{1F512}\u{1F512}\u{1F512}\u{1F512}\u{1F512}']) {
+test('configuration: a preview password shorter than 12 characters refuses to start, and no message repeats a password', () => {
+  // (a one-character password that is not a digit: the message names the minimum, 12)
+  for (const short of ['#', 'seven77', ' seven77 ', 'e\u0301e\u0301e\u0301e\u0301abc', '\u{1F512}\u{1F512}\u{1F512}\u{1F512}\u{1F512}\u{1F512}\u{1F512}', 'eleven char', '  eleven char \n', 'e\u0301e\u0301e\u0301e\u0301abcdefg', '\u{1F512}'.repeat(11)]) {
     const said = refusal({ PREVIEW_GATE_PASSWORD: short });
-    assert.match(said, /^PREVIEW_GATE_PASSWORD is shorter than 8 characters: /, JSON.stringify(short));
+    assert.match(said, /^PREVIEW_GATE_PASSWORD is shorter than 12 characters: /, JSON.stringify(short));
     assert.equal(said.includes(short.trim()), false, 'the password is not in the message');
   }
   const broken = refusal({ PREVIEW_GATE_PASSWORD: 'two lines\nof password' });

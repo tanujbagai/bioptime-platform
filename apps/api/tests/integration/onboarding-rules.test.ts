@@ -217,6 +217,14 @@ test('a date of birth stored before these rules is not sent to the laboratory: b
       assert.deepEqual([r.status, (r.json.error?.details as { code?: string } | undefined)?.code], [409, 'PROFILE_INCOMPLETE'], `${JSON.stringify(bad)} stored: ${r.text.slice(0, 300)}`);
       assert.deepEqual({ bookings: bookings(), reserved: await reserved() }, before, `${JSON.stringify(bad)} stored: nothing was booked or reserved`);
     }
+    // a day after today, which the profile takes (it checks only that the day exists): the laboratory would get a
+    // negative age, so it is refused in the same way
+    for (const later of [addDays(h.ctx.now(), 1).slice(0, 10), addDays(h.ctx.now(), 400).slice(0, 10)]) {
+      h.db.run('UPDATE member_profiles SET date_of_birth = ? WHERE user_id = ?', [later, memberId]);
+      const r = await m.post('/api/me/bloodwork/bookings', { ...booking, idempotencyKey: `stored-dob-${later}` });
+      assert.deepEqual([r.status, (r.json.error?.details as { code?: string } | undefined)?.code], [409, 'PROFILE_INCOMPLETE'], `${later} stored: ${r.text.slice(0, 300)}`);
+      assert.deepEqual({ bookings: bookings(), reserved: await reserved() }, before, `${later} stored: nothing was booked or reserved`);
+    }
   } finally { h.db.run('UPDATE member_profiles SET date_of_birth = ? WHERE user_id = ?', [keep, memberId]); }
   // with a real date the same booking goes through, and the laboratory gets the date and an age
   const ok = await m.post('/api/me/bloodwork/bookings', { ...booking, idempotencyKey: 'stored-dob-real' });
@@ -224,4 +232,5 @@ test('a date of birth stored before these rules is not sent to the laboratory: b
   const patient = JSON.parse(h.db.get<{ patient: string }>('SELECT patient FROM bloodwork_bookings WHERE id = ?', [(ok.json as { id: string }).id])!.patient) as { dateOfBirth: string; age: number };
   assert.equal(patient.dateOfBirth, keep);
   assert.equal(typeof patient.age, 'number');
+  assert.ok(patient.age >= 0, String(patient.age));
 });

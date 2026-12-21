@@ -1,7 +1,8 @@
-/* The staff lockdown of a hosted demo (api/hosted/staff.ts) and the guards beside it (api/hosted/prepare.ts). After the
-   lockdown no password that README.md or the seed publishes signs in to an administrator or owner account, with or
-   without a code from the published authenticator key; with DEMO_ADMIN_PASSWORD the chosen password does, and only
-   with a code. Members and coaches, whose workspaces the shared link opens anyway, are left as seeded. */
+/* The staff lockdown of a hosted demo (api/hosted/staff.ts) and the guards beside it (api/hosted/prepare.ts, and the
+   published-password check of api/hosted/environment.ts). After the lockdown no password that README.md or the seed
+   publishes signs in to an administrator or owner account, with or without a code from the published authenticator
+   key; with DEMO_ADMIN_PASSWORD the chosen password does, and only with a code. Members and coaches, whose workspaces
+   the shared link opens anyway, are left as seeded. */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,8 @@ import { makeApp, client, DEMO, DEMO_PASSWORDS, DEMO_MFA_SECRET, userId } from '
 import { publishedCredentials } from '../hostedHarness.js';
 import { totpCode, verifyPassword, sha256 } from '../../src/lib/crypto.js';
 import { lockStaffAccounts } from '../../src/hosted/staff.js';
-import { isPublishedPassword, removeUploads } from '../../src/hosted/prepare.js';
+import { removeUploads } from '../../src/hosted/prepare.js';
+import { isPublishedPassword } from '../../src/hosted/environment.js';
 
 type App = Awaited<ReturnType<typeof makeApp>>;
 let h: App;

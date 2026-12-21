@@ -76,6 +76,16 @@ test('the bundle starts with the desktop profile from a tree without node_module
   const code = (await api.get('/api/auth/demo/totp?email=owner@demo.bioptime.test')).json.code;
   const owner = await api.post('/api/auth/login', { email: 'owner@demo.bioptime.test', password: DEMO_PASSWORDS.owner, workspace: 'admin', mfaCode: code });
   assert.equal(owner.status, 200, owner.text);
+  // and only its own pages may read its answers: a page served from another address of this computer, the development
+  // servers' localhost:5173 and :8081 included, is given no leave to read one, so it cannot open the administrator
+  // workspace and read the session that comes back
+  const preflight = (origin: string) => fetch(`${base}/api/auth/open-preview`, { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,x-bioptime-client' } });
+  for (const origin of ['http://localhost:5173', 'http://localhost:8081', 'http://127.0.0.1:5173']) {
+    assert.equal((await preflight(origin)).headers.get('access-control-allow-origin'), null, origin);
+    const read = await fetch(`${base}/api/public/config`, { headers: { origin } });
+    assert.deepEqual([read.status, read.headers.get('access-control-allow-origin'), read.headers.get('access-control-allow-credentials')], [200, null, null], origin);
+  }
+  assert.equal((await preflight(base)).headers.get('access-control-allow-origin'), base, 'its own pages may');
   // but the secrets are its own: nothing published signs a link
   assert.equal((await api.get(fileLink('demo-token-secret-not-for-production'))).json.error?.code, 'LINK_EXPIRED');
   const saved = JSON.parse(fs.readFileSync(path.join(data, 'hosted-secrets.json'), 'utf8')) as Record<string, string>;

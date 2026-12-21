@@ -6,7 +6,8 @@ import type { LabVendor, WebhookPayload, VendorOrder } from '../adapters/labstac
 import { VendorError } from '../adapters/labstack/types.js';
 import { ids } from '../lib/ids.js';
 import { errors } from '../lib/errors.js';
-import { safeEqual, signToken, verifyToken, sha256 } from '../lib/crypto.js';
+import { safeEqual, signToken, sha256 } from '../lib/crypto.js';
+import { readReportLink } from './linkTokens.js';
 import { addHours, minutesBetween, toIstOffsetString, ageFromDob, istDayLabel } from '../lib/time.js';
 import { j } from '../db/db.js';
 import { nextReference } from '../db/seq.js';
@@ -121,9 +122,10 @@ export async function book(ctx: Ctx, vendor: LabVendor, input: { memberId: strin
   const consents = latestConsents(ctx, input.memberId);
   if (!consents.lab_consent?.granted) throw errors.state('Consent to share your details with the laboratory is needed before booking. You can give it under Privacy and sharing in your profile.', { code: 'LAB_CONSENT_REQUIRED' });
   // a date of birth stored before the profile's rules, from which ageFromDob (api/lib/time.ts) gives no age, counts as
-  // missing: the laboratory would get a date that is not one and no age
+  // missing: the laboratory would get a date that is not one and no age. So does a day after today, which the profile
+  // takes (it checks only that the day exists): the laboratory would get a negative age
   const age = member.date_of_birth ? ageFromDob(member.date_of_birth, ctx.now()) : null;
-  if (!member.gender || !member.date_of_birth || age === null) throw errors.state('The laboratory needs your gender and date of birth; add them in your profile first.', { code: 'PROFILE_INCOMPLETE' });
+  if (!member.gender || !member.date_of_birth || age === null || age < 0) throw errors.state('The laboratory needs your gender and date of birth; add them in your profile first.', { code: 'PROFILE_INCOMPLETE' });
   const mobile = (member.phone ?? '').replace(/\D/g, '').replace(/^91(\d{10})$/, '$1');
   if (!/^\d{10}$/.test(mobile)) throw errors.state('The laboratory needs a 10-digit Indian mobile number on your profile.', { code: 'MOBILE_REQUIRED' });
   const test = ctx.db.get<{ id: string; vendor_test_id: string; kind: string; name: string; price_paise: number | null; turnaround: string; hidden: number }>('SELECT * FROM bloodwork_tests WHERE id = ? AND active = 1', [input.testId]);
@@ -541,9 +543,9 @@ export function reportFileToken(ctx: Ctx, reportId: string): { token: string; ex
   return { token: signToken(ctx.config.TOKEN_SECRET, { r: reportId, u: ctx.actor!.id }, 300), expiresInSeconds: 300 };
 }
 
+/** The report a file token opens, while it counts (read in api/domain/linkTokens.ts, as the preview gate reads it). */
 export function verifyReportFileToken(ctx: Ctx, token: string): string | null {
-  const p = verifyToken<{ r: string; u: string }>(ctx.config.TOKEN_SECRET, token);
-  return p?.r ?? null;
+  return readReportLink(ctx.config.TOKEN_SECRET, token)?.r ?? null;
 }
 
 export function listReports(ctx: Ctx, opts: { memberId?: string; coachId?: string; unreviewed?: boolean; limit: number }) {

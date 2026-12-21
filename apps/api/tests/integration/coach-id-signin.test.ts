@@ -169,8 +169,20 @@ test('the response time never tells whether a Coach ID or an email exists: every
     unlock(email);
   }
 
-  // and measured: the fastest of several interleaved tries (noise only ever adds time) is about the same either way
-  const timed = async (body: Record<string, unknown>) => { const t0 = performance.now(); assert.equal((await login(body)).status, 401); return performance.now() - t0; };
+  // and measured: the fastest of several interleaved tries (noise only ever adds time) is about the same either way.
+  // A try is timed as the processor time this process spent on it plus the time its event loop sat waiting
+  // (performance.eventLoopUtilization: idle). The clock alone also counts the time other programs on a busy machine
+  // hold the processor, and the fastest of seven clock times could then differ by half or more with nothing wrong
+  // (seen on a busy machine, 21 December 2026). This measure does not count a synchronous wait that uses no processor
+  // time (a blocking read, Atomics.wait, execSync); the sign-in path timed here has none (in-memory SQLite and a
+  // synchronous scrypt are both processor time)
+  const timed = async (body: Record<string, unknown>) => {
+    const cpu0 = process.cpuUsage();
+    const loop0 = performance.eventLoopUtilization();
+    assert.equal((await login(body)).status, 401);
+    const cpu = process.cpuUsage(cpu0);
+    return (cpu.user + cpu.system) / 1000 + performance.eventLoopUtilization(loop0).idle;
+  };
   const unknownId: number[] = [], wrongPassword: number[] = [];
   for (let i = 0; i < 7; i++) {
     unknownId.push(await timed({ coachId: `BPC-${9000 + i}`, password: `Wrong-${i}-password`, workspace: 'coach' }));

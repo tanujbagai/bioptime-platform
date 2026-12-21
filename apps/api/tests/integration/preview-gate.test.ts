@@ -13,8 +13,11 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { createHmac } from 'node:crypto';
 import { makeApp, client, DEMO, DEMO_PASSWORDS } from '../helpers.js';
 import { GATE_CHALLENGE, GATE_COOKIE, GATE_PATH, gateCookieKey, gatePagePolicy, signGateCookie } from '../../src/http/previewGate.js';
+import { signToken } from '../../src/lib/crypto.js';
+import { MODULES } from '../../src/modules/index.js';
 
 /* ---------- a website and a portal build of the test's own ---------- */
 
@@ -343,6 +346,85 @@ test('ways in: the gate leaves sessions alone, on the phone (bearer token beside
   assert.deepEqual([refused.statusCode, refused.headers['set-cookie'], refused.headers['x-ratelimit-limit']], [401, undefined, undefined]);
 });
 
+/* ---------- the documents the phone app opens in its browser ---------- */
+
+test('a document the phone app opens in its browser opens on its link alone, with GET or HEAD; nothing else passes on a link', async () => {
+  // the phone app, signed in through the gate, asks for each kind of link as its screens do (apps/mobile: a report,
+  // a billing document, a file on a message; the data export and private files are links of the same kind)
+  const signIn = await inject('POST', '/api/auth/login', { ...PHONE_APP, ...GATE, 'content-type': 'application/json' }, { payload: JSON.stringify({ email: DEMO.member, password: DEMO_PASSWORDS.member, workspace: 'member' }) });
+  const session = { ...PHONE_APP, ...GATE, authorization: `Bearer ${(signIn.json() as { session: { token: string } }).session.token}` };
+  const asTheApp = async (method: 'GET' | 'POST', url: string, body?: unknown) => {
+    const r = await inject(method, url, { ...session, 'content-type': 'application/json' }, { payload: JSON.stringify(body ?? {}) });
+    assert.ok(r.statusCode < 300, `${method} ${url}: ${r.statusCode} ${r.body}`);
+    return r.json() as Record<string, unknown>;
+  };
+  const report = ((await asTheApp('GET', '/api/me/reports')).items as Array<{ id: string }>)[0]!;
+  const doc = ((await asTheApp('GET', '/api/me/billing')).documents as Array<{ id: string }>)[0]!;
+  const conversation = ((await asTheApp('GET', '/api/conversations')).items as Array<{ id: string }>)[0]!;
+  const attachment = await asTheApp('POST', `/api/conversations/${conversation.id}/attachments`, { dataBase64: PNG_1x1.toString('base64'), filename: 'scan.png' });
+  const links: Array<[string, string, RegExp]> = [
+    ['report', `/api/reports/file?token=${encodeURIComponent((await asTheApp('POST', `/api/reports/${report.id}/file-token`)).token as string)}`, /^text\/html/],
+    ['billing document', `/api/billing/documents/file?token=${encodeURIComponent((await asTheApp('POST', `/api/me/billing/documents/${doc.id}/file-token`)).token as string)}`, /^text\/html/],
+    ['file', (await asTheApp('POST', `/api/attachments/${attachment.id as string}/file-token`)).url as string, /^image\/png/],
+  ];
+  // as the phone's browser opens them: a page, with neither the gate header nor the gate cookie, and no session
+  for (const [kind, link, type] of links) {
+    const opened = await ask(gatedPort, 'GET', link, OPENING_A_PAGE);
+    assert.equal(opened.status, 200, `${kind}: ${opened.status} ${opened.body.slice(0, 200)}`);
+    assert.match(String(opened.headers['content-type']), type, kind);
+    assert.match(String(opened.headers['cache-control']), /no-store/, `${kind}: kept by no cache`);
+    const head = await ask(gatedPort, 'HEAD', link, OPENING_A_PAGE);
+    assert.deepEqual([head.status, head.body], [200, ''], `${kind}: HEAD`);
+  }
+
+  // nothing else passes on a link
+  const tokenOf = (link: string) => new URL(link, 'http://x').searchParams.get('token')!;
+  const reportToken = tokenOf(links[0]![1]);
+  const fileToken = tokenOf(links[2]![1]);
+  const payloadOf = (token: string) => JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8')) as { u: string; f?: string };
+  const user = payloadOf(reportToken).u;
+  const secret = gated.config.TOKEN_SECRET;
+  const signedFile = (key: string, payload: object) => { const body = Buffer.from(JSON.stringify(payload)).toString('base64url'); return `${body}.${createHmac('sha256', key).update(`file:${body}`).digest('base64url')}`; };
+  const q = encodeURIComponent;
+  const refused: Array<[string, string, string]> = [
+    // the right link with another method
+    ['POST', links[0]![1], 'POST'], ['DELETE', links[2]![1], 'DELETE'], ['PUT', links[1]![1], 'PUT'], ['OPTIONS', links[0]![1], 'OPTIONS'],
+    // the address spelt in another way the router would also take
+    ['GET', `/api/reports/file/?token=${q(reportToken)}`, 'a slash at the end'], ['GET', `/api//reports/file?token=${q(reportToken)}`, 'two slashes'], ['GET', `/API/reports/file?token=${q(reportToken)}`, 'capitals'],
+    ['GET', `/api/reports/%66ile?token=${q(reportToken)}`, 'a percent sign'], ['GET', `/api/x/../reports/file?token=${q(reportToken)}`, 'dots'], ['GET', `/api/files/download;x?token=${q(fileToken)}`, 'a semicolon'],
+    // a link of one kind at the address of another
+    ['GET', `/api/files/download?token=${q(reportToken)}`, 'a report link at the file address'], ['GET', `/api/billing/documents/file?token=${q(reportToken)}`, 'a report link at the billing address'],
+    ['GET', `/api/reports/file?token=${q(fileToken)}`, 'a file link at the report address'], ['GET', `/api/billing/documents/file?token=${q(fileToken)}`, 'a file link at the billing address'],
+    // a link that counts, at any other address
+    ['GET', `/api/me?token=${q(reportToken)}`, 'another API address'], ['GET', `/api/reports/${report.id}?token=${q(reportToken)}`, 'the report itself'], ['GET', `/client?token=${q(reportToken)}`, 'a page'],
+    ['GET', `/api/auth/me?token=${q(fileToken)}`, 'another API address, a file link'],
+    // no link, an empty one, two of them, one in the wrong parameter
+    ['GET', '/api/reports/file', 'no link'], ['GET', '/api/reports/file?token=', 'an empty link'], ['GET', `/api/reports/file?token=${q(reportToken)}&token=${q(reportToken)}`, 'two links'],
+    ['GET', `/api/reports/file?tokens=${q(reportToken)}`, 'another parameter'],
+    // a link that no longer counts, or that this server never signed
+    ['GET', `/api/reports/file?token=${q(signToken(secret, { r: report.id, u: user }, -60))}`, 'an expired report link'],
+    ['GET', `/api/billing/documents/file?token=${q(signToken(secret, { k: 'billing', d: doc.id, u: user }, -60))}`, 'an expired billing link'],
+    ['GET', `/api/files/download?token=${q(signedFile(secret, { k: 'file', f: payloadOf(fileToken).f, u: user, exp: Math.floor(Date.now() / 1000) - 60 }))}`, 'an expired file link'],
+    ['GET', `/api/reports/file?token=${q(signToken('a key this server does not have', { r: report.id, u: user }, 300))}`, 'a report link signed with another key'],
+    ['GET', `/api/billing/documents/file?token=${q(signToken('a key this server does not have', { k: 'billing', d: doc.id, u: user }, 300))}`, 'a billing link signed with another key'],
+    ['GET', `/api/files/download?token=${q(signedFile('a key this server does not have', { k: 'file', f: payloadOf(fileToken).f, u: user, exp: Math.floor(Date.now() / 1000) + 300 }))}`, 'a file link signed with another key'],
+    ['GET', `/api/reports/file?token=${q(`${reportToken.split('.')[0]}.${'A'.repeat(43)}`)}`, 'a report link with another signature'],
+  ];
+  for (const [method, target, label] of refused) {
+    const r = await ask(gatedPort, method, target, method === 'GET' ? OPENING_A_PAGE : { 'x-bioptime-client': 'web' }, method === 'GET' ? undefined : '');
+    assert.equal(r.status, 401, `${label}: ${r.status}`);
+    assert.doesNotMatch(r.body, /BEHIND-THE-GATE|bioptime-report|Report reference|PNG|IHDR/i, label);
+    if (target.startsWith('/api/')) assert.equal(errorCode(r), 'GATE_EXPIRED', label);
+  }
+});
+
+test('with the gate on, the server does not start while a document link it lets through names no route', async () => {
+  await assert.rejects(makeApp({ seed: false, env: { PREVIEW_GATE_PASSWORD: PASSWORD }, modules: MODULES.filter((m) => m.key !== 'billing') }), /preview gate: the document links it lets through name routes that do not exist \(\/api\/billing\/documents\/file\); update api\/http\/signedLinks\.ts/);
+  // the same server without the gate starts: the list matters only to the gate
+  const off = await makeApp({ seed: false, modules: MODULES.filter((m) => m.key !== 'billing') });
+  await off.app.close(); off.db.close();
+});
+
 /* ---------- the shapes of a refusal ---------- */
 
 test('refusals: a browser opening a page gets the password page with its own policy; everything else gets JSON', async () => {
@@ -593,6 +675,43 @@ test('wrong attempts: right ones never count, a repeated wrong one counts once, 
   assert.equal((await inject('GET', '/api/public/config', GATE, { from: '2001:db8:77:2::1' })).statusCode, 200);
 });
 
+test('wrong attempts: while 10,000 addresses are on the count, every other one is turned away a minute at a time, the right password included; a browser that passed and an address on the count go on (docs/HOSTING.md)', async () => {
+  // a server of its own: the count of this file's gated server must stay as the other tests leave it
+  const full = await makeApp({ seed: false, env: { PREVIEW_GATE_PASSWORD: PASSWORD } });
+  try {
+    const ask = (method: 'GET' | 'POST', url: string, headers: Record<string, string>, from: string, payload?: string) =>
+      full.app.inject({ method, url, headers, remoteAddress: from, ...(payload !== undefined ? { payload } : {}) });
+    const network = (i: number) => `2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::1`;
+    const phone = { ...PHONE_APP, ...GATE };
+    // before: a phone and a browser get in, each from a network of its own
+    assert.equal((await ask('GET', '/api/public/config', phone, '2001:db8:ffff:1::1')).statusCode, 200);
+    const entered = await ask('POST', GATE_PATH, FORM, '2001:db8:ffff:2::1', form({ password: PASSWORD }));
+    assert.equal(entered.statusCode, 303);
+    const jar = gateCookie(entered).split(';')[0]!;
+    // one wrong password from each of 10,000 networks: each is answered as wrong, and the count is then full
+    for (let i = 0; i < 10_000; i++) {
+      const r = await ask('GET', '/api/public/config', { ...PHONE_APP, 'x-bioptime-gate': basic(USER, `wrong number ${i}`) }, network(i));
+      if (r.statusCode !== 401) assert.fail(`wrong password from network ${i + 1}: ${r.statusCode} ${r.body}`);
+    }
+    // the right password from any other address waits a minute: a new phone, the phone that got in before, IPv4
+    for (const from of ['2001:db8:ffff:3::1', '2001:db8:ffff:1::1', '198.51.100.20']) {
+      const r = await ask('GET', '/api/public/config', phone, from);
+      assert.deepEqual([r.statusCode, r.json().error?.code, r.headers['retry-after'], r.json().error?.message], [429, 'GATE_LOCKED', '60', 'Too many wrong preview passwords. Try again in 1 minute.'], from);
+    }
+    // and so does a browser that has not passed the password page yet
+    const formLocked = await ask('POST', GATE_PATH, FORM, '2001:db8:ffff:4::1', form({ password: PASSWORD }));
+    assert.deepEqual([formLocked.statusCode, gateCookie(formLocked), formLocked.headers['retry-after']], [429, '', '60']);
+    assert.match(formLocked.body, /<p class="problem" role="alert">Too many wrong passwords\. Try again in 1 minute\.<\/p>/);
+    // a browser that passed before, an address on the count with tries left, and the health check go on
+    assert.equal((await ask('GET', '/api/public/config', { ...PAGE_ASKING, cookie: jar }, '2001:db8:ffff:5::1')).statusCode, 200, 'a browser that passed keeps working');
+    assert.equal((await ask('GET', '/api/public/config', phone, network(5))).statusCode, 200, 'an address on the count may still try');
+    assert.equal((await ask('GET', '/api/health', {}, '2001:db8:ffff:6::1')).statusCode, 200);
+  } finally {
+    await full.app.close();
+    full.db.close();
+  }
+});
+
 /* ---------- what passes is private; what is off changes nothing ---------- */
 
 test('what the gate lets through is marked private, so no cache between the server and a visitor hands it to someone else', async () => {
@@ -623,5 +742,5 @@ test('without PREVIEW_GATE_PASSWORD nothing changes: no refusal, no form, no coo
     try { assert.equal((await h.app.inject({ method: 'GET', url: '/api/public/config' })).statusCode, 200, JSON.stringify(blank)); } finally { await h.app.close(); h.db.close(); }
   }
   // and a password too short to be one refuses to start rather than starting without a gate
-  await assert.rejects(makeApp({ seed: false, env: { PREVIEW_GATE_PASSWORD: 'short' } }), /PREVIEW_GATE_PASSWORD is shorter than 8 characters/);
+  await assert.rejects(makeApp({ seed: false, env: { PREVIEW_GATE_PASSWORD: 'short' } }), /PREVIEW_GATE_PASSWORD is shorter than 12 characters/);
 });

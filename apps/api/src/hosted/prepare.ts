@@ -1,19 +1,18 @@
-/* Data preparation of a hosted or desktop start (api/hosted.ts), run once the profile's environment is in place and
-   before the server is loaded: the generated secrets, the demo data of a first start, and on a hosted demo the staff
-   lockdown. Returns the start-up block. A first start that cannot finish keeps nothing of its database and throws, so
-   the process ends with a failure instead of serving an empty demo. One start at a time prepares the same data: a
-   second one refuses to start while the first is at it (api/hosted/claim.ts). Loaded only under a profile, because it
-   brings the seed with it. */
+/* Data preparation of a hosted or desktop start (api/hosted.ts), run once the profile's environment is in place, its
+   quick checks have passed (api/hosted/check.ts: the generated secrets and the configuration) and before the server is
+   loaded: the demo data of a first start, and on a hosted demo the staff lockdown. Returns the start-up block. A first
+   start that cannot finish keeps nothing of its database and throws, so the process ends with a failure instead of
+   serving an empty demo. One start at a time prepares the same data: a second one refuses to start while the first is
+   at it (api/hosted/claim.ts). Loaded only under a profile, because it brings the seed with it. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig, type Config } from '../config.js';
 import { Db } from '../db/db.js';
 import { systemCtx } from '../context.js';
 import { SEED_CONFIG, resetDemo } from '../seed/run.js';
-import { DEMO_PASSWORDS } from '../seed/seed.js';
+import type { Checked } from './check.js';
 import { claimData } from './claim.js';
-import { Refusal, openAdminDoor, startupLines, type Plan } from './environment.js';
-import { generatedSecrets } from './secrets.js';
+import { Refusal, startupLines, type Plan } from './environment.js';
 import { lockStaffAccounts } from './staff.js';
 
 /* The names this product gives the files it stores (api/domain/assets.ts, api/domain/files.ts). */
@@ -45,12 +44,6 @@ export function removeUploads(config: Pick<Config, 'assetsDir' | 'privateFilesDi
   return removed;
 }
 
-/** Is this one of the demo passwords the README publishes? The lockdown exists so that none of them opens an
- *  administrator account, so none can be the operator's choice either. Compared as sign-in compares (NFKC). */
-export function isPublishedPassword(password: string): boolean {
-  return Object.values(DEMO_PASSWORDS).some((published) => published.normalize('NFKC') === password.normalize('NFKC'));
-}
-
 /** Removes the database a first start was building, with its journal files, and then the marker. What a failed first
  *  start leaves would answer the health check with half the demo in it, or none, and look healthy for ever. False when
  *  a file could not be removed: the marker goes last, so it is then still there and the next start seeds again. */
@@ -61,23 +54,15 @@ function discardUnfinished(databasePath: string, marker: string): boolean {
   } catch { return false; }
 }
 
-export async function prepare(plan: Plan, say: (line: string) => void): Promise<string[]> {
-  if (plan.adminPassword !== null && isPublishedPassword(plan.adminPassword)) throw new Refusal('DEMO_ADMIN_PASSWORD was refused (it is one of the demo passwords the README publishes): choose another, or leave it empty to keep administrator sign-in closed');
-  const secrets = generatedSecrets(plan.dataDir, plan.generate);
-  Object.assign(process.env, secrets.values);
-  // the seed's configuration, as `reset-demo` loads it; HOST only quietens the shared-server warning, which the
-  // server prints when it loads the configuration itself. A setting the server will not take is the operator's to
-  // put right: the configuration's own line says which one
+export async function prepare(plan: Plan, checked: Checked, say: (line: string) => void): Promise<string[]> {
+  // the seed's configuration, as `reset-demo` loads it (the checks loaded the server's own: this one differs only in
+  // how the stand-in laboratory and the jobs run). HOST only quietens the shared-server warning
   let config: Config;
   try { config = loadConfig({ ...SEED_CONFIG, HOST: '127.0.0.1' }); } catch (e) { throw new Refusal((e as Error).message); }
   let seeded: boolean | null = null;
   let migrated: string[] = [];
   let staffAccounts: number | null = null;
   if (plan.demo) {
-    if (config.databasePath === ':memory:') throw new Refusal('DATABASE_PATH=:memory: cannot be prepared (the demo data would go into a database the server never sees): leave DATABASE_PATH unset');
-    // the plan refuses these from what the operator set; this reads the settings the server will act on
-    const door = plan.lockStaff ? openAdminDoor({ workspaces: config.openPreviewWorkspaces, staffHelpers: config.demoStaffHelpers }, plan.gate) : null;
-    if (door) throw new Refusal(door);
     // No other start may prepare these data at the same time (api/hosted/claim.ts): it would delete the database this
     // one is building, and serving.
     const claim = await claimData(config.databasePath);
@@ -116,6 +101,6 @@ export async function prepare(plan: Plan, say: (line: string) => void): Promise<
   return startupLines(plan, {
     publicOrigin: config.PUBLIC_ORIGIN, databasePath: config.databasePath, seeded, migrated,
     openWorkspaces: config.openPreviewWorkspaces, staffHelpers: config.demoStaffHelpers, staffAccounts,
-    secretsCreated: secrets.created, secretsFile: secrets.file,
+    secretsCreated: checked.secretsCreated, secretsFile: checked.secretsFile,
   });
 }

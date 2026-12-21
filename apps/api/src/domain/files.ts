@@ -13,15 +13,15 @@
    as an attachment. Local disk is the only storage so far: production refuses it for private files (STORAGE_PROVIDER). */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Ctx } from '../context.js';
 import type { Role } from '@bioptime/domain';
 import { ids } from '../lib/ids.js';
 import { AppError, errors } from '../lib/errors.js';
-import { safeEqual } from '../lib/crypto.js';
 import { EXTENSION, SNIFFABLE_MIMES, sniffMime, typeList, type SniffedMime } from '../lib/sniff.js';
 import { requireActor } from '../auth/permissions.js';
 import { audit } from './audit.js';
+import { readFileLink, signFileLink } from './linkTokens.js';
 import { MODULES, featureOf } from '../modules/index.js';
 
 export type FileRow = {
@@ -181,26 +181,7 @@ export function removePrivateFile(ctx: Ctx, id: string, reason: string): void {
   audit(ctx, 'file.delete', { type: 'file', id }, reason, { kind: f.kind, refType: f.ref_type, refId: f.ref_id });
 }
 
-/* ---------- tokens ---------- */
-
-type TokenPayload = { k: 'file'; f: string; u: string; exp: number };
-
-function sign(secret: string, payload: TokenPayload): string {
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  return `${body}.${createHmac('sha256', secret).update(`file:${body}`).digest('base64url')}`;
-}
-
-function verify(secret: string, token: string): TokenPayload | null {
-  const dot = token.lastIndexOf('.');
-  if (dot <= 0 || token.length > 2000) return null;
-  const body = token.slice(0, dot), sig = token.slice(dot + 1);
-  if (!safeEqual(sig, createHmac('sha256', secret).update(`file:${body}`).digest('base64url'))) return null;
-  try {
-    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Partial<TokenPayload>;
-    if (p.k !== 'file' || typeof p.f !== 'string' || typeof p.u !== 'string' || typeof p.exp !== 'number') return null;
-    return p as TokenPayload;
-  } catch { return null; }
-}
+/* ---------- tokens (signed and read in api/domain/linkTokens.ts, which the preview gate reads them with too) ---------- */
 
 function seconds(iso: string): number { return Math.floor(Date.parse(iso) / 1000); }
 
@@ -210,7 +191,7 @@ export function fileToken(ctx: Ctx, fileId: string): { token: string; expiresInS
   const f = getFile(ctx, fileId);
   if (!f || !resolverFor(f.kind)(ctx, f)) throw errors.notFound('File');
   audit(ctx, 'file.token', { type: 'file', id: f.id }, null, { kind: f.kind, refType: f.ref_type, refId: f.ref_id, ownerId: f.owner_id, byRole: actor.role });
-  const token = sign(ctx.config.TOKEN_SECRET, { k: 'file', f: f.id, u: actor.id, exp: seconds(ctx.now()) + FILE_TOKEN_SECONDS });
+  const token = signFileLink(ctx.config.TOKEN_SECRET, { k: 'file', f: f.id, u: actor.id, exp: seconds(ctx.now()) + FILE_TOKEN_SECONDS });
   return { token, expiresInSeconds: FILE_TOKEN_SECONDS, url: `/api/files/download?token=${encodeURIComponent(token)}` };
 }
 
@@ -219,8 +200,8 @@ const expired = () => errors.forbidden('This link has expired. Open the file aga
 /** Redeems a token: checks signature and expiry, that its holder is still an active account, and runs the access
  *  resolver again as that person. Returns the file and where its bytes are. */
 export function resolveFileToken(ctx: Ctx, token: string): { file: FileRow; absPath: string } {
-  const p = verify(ctx.config.TOKEN_SECRET, token);
-  if (!p || p.exp < seconds(ctx.now())) throw expired();
+  const p = readFileLink(ctx.config.TOKEN_SECRET, token, seconds(ctx.now()));
+  if (!p) throw expired();
   const f = getFile(ctx, p.f);
   if (!f) throw errors.notFound('File');
   const u = ctx.db.get<{ id: string; role: Role; email: string; name: string; state: string }>('SELECT id, role, email, name, state FROM users WHERE id = ?', [p.u]);

@@ -1,6 +1,8 @@
-# Typecheck, tests and the dashboard build for every push and pull request. See .github/CI.md.
+# Typecheck, tests and the dashboard build for every push and pull request, and the container image, built and started,
+# whenever what goes into it changes. See .github/CI.md.
 # Every command below was run on a clean copy of the sources (fresh npm ci, no website folder beside the repository,
-# TZ=UTC) before it was added here, and passed.
+# TZ=UTC) before it was added here, and passed. (The image job's were run against an image built from the same
+# Dockerfile with one line added for that machine's network proxy, which GitHub's runners do not need.)
 name: CI
 
 on:
@@ -61,3 +63,146 @@ jobs:
 
       - name: Build the dashboard
         run: npm run dashboard:build
+
+  # The container image a host builds from this repository (Dockerfile, .dockerignore, render.yaml): built, started as
+  # Render starts it, and asked what a visitor and the host ask. It runs when something that goes into the image, or
+  # this file, changed (how that is decided: the first step), and when the run was started by hand; otherwise its
+  # steps are skipped and it passes.
+  image:
+    name: Build and start the container image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      IMAGE: bioptime-demo:ci
+      CONTAINER: bioptime-demo-ci
+      HOST_PORT: '10000'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # the whole history and every branch (main too), to see what changed
+          fetch-depth: 0
+
+      # A pull request is compared with its base, so every run of it sees all of its changes. A push to main is compared
+      # with the commit before it: no run on main is cancelled, so every push there gets its own. A newer push to any
+      # other branch cancels this run, and its own comparison would no longer show what this push changed, so a push
+      # there is compared with where the branch left main.
+      - name: Did anything that goes into the image change?
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            push)
+              if [ "$REF" = refs/heads/main ]; then
+                base="$PUSH_BEFORE"
+              else
+                base=$(git merge-base origin/main HEAD 2> /dev/null || true)
+              fi
+              ;;
+            *) base='' ;;
+          esac
+          # what .dockerignore lets into the build (the API's tests stay out), and this file
+          paths=(Dockerfile .dockerignore package.json package-lock.json tsconfig.base.json packages apps/api apps/dashboard apps/home .github/workflows/ci.yml ':(exclude)apps/api/tests')
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2> /dev/null; then
+            echo "No earlier commit to compare with: the image is built."
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$base" HEAD -- "${paths[@]}"; then
+            echo "Nothing that goes into the image changed: the remaining steps are skipped."
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+          else
+            git diff --stat "$base" HEAD -- "${paths[@]}"
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the image
+        if: steps.changes.outputs.build == 'true'
+        run: docker build --tag "$IMAGE" .
+
+      # As Render runs it: PORT=10000, its public address in RENDER_EXTERNAL_URL (here the address this job asks), and
+      # the free plan's 512 MB of memory. From its first answer on, the health check must be answered every time:
+      # "starting" while the demo data is prepared, then the server itself.
+      - name: Start it as Render does, and wait for the server itself
+        if: steps.changes.outputs.build == 'true'
+        run: |
+          docker run --detach --name "$CONTAINER" --memory 512m --publish "127.0.0.1:${HOST_PORT}:10000" \
+            --env PORT=10000 --env "RENDER_EXTERNAL_URL=http://127.0.0.1:${HOST_PORT}" "$IMAGE"
+          base="http://127.0.0.1:${HOST_PORT}"
+          answered=0
+          starting=0
+          for _ in $(seq 1 900); do
+            if [ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER")" != true ]; then
+              echo "::error::The container stopped before the server answered."
+              exit 1
+            fi
+            if health=$(curl --silent --show-error --fail --max-time 5 "$base/api/health" 2>&1); then
+              answered=$((answered + 1))
+              if grep -q '"starting":true' <<< "$health"; then
+                starting=$((starting + 1))
+              elif grep -q '"ok":true' <<< "$health"; then
+                echo "The server itself answered, after ${starting} \"starting\" answers."
+                exit 0
+              fi
+            elif [ "$answered" -gt 0 ]; then
+              echo "::error::The health check failed after the port had answered: $health"
+              exit 1
+            fi
+            sleep 0.2
+          done
+          echo "::error::The server itself did not answer within three minutes."
+          exit 1
+
+      - name: Ask what a visitor and the host ask
+        if: steps.changes.outputs.build == 'true'
+        run: |
+          base="http://127.0.0.1:${HOST_PORT}"
+          # an address must answer 200 with this content type
+          check() {
+            local got
+            got=$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code} %{content_type}' "$base$1")
+            echo "$1: $got"
+            if [[ "$got" != "200 $2"* ]]; then
+              echo "::error::$1 answered $got, not 200 $2."
+              return 1
+            fi
+          }
+          check / 'text/html'
+          check /portal/ 'text/html'
+          check /portal/manifest.webmanifest 'application/manifest+json'
+          check /api/public/config 'application/json'
+          config=$(curl --silent --show-error --fail --max-time 10 "$base/api/public/config")
+          if ! grep -q '"openPreview":true' <<< "$config"; then
+            echo "::error::/api/public/config does not open the member and coach doors: $config"
+            exit 1
+          fi
+          docker logs "$CONTAINER" 2>&1 | grep -F '[bioptime-start] profile hosted (demo mode)'
+          docker logs "$CONTAINER" 2>&1 | grep -F "[bioptime-start] public origin http://127.0.0.1:${HOST_PORT}"
+
+      # docker stop sends SIGTERM and kills the container 10 seconds later: the server must have ended by itself
+      # before that, with exit code 0, as Render's stop at every deploy and every sleep needs
+      - name: Stop it as Render does
+        if: steps.changes.outputs.build == 'true'
+        run: |
+          started=$(date +%s%N)
+          docker stop -t 10 "$CONTAINER"
+          took=$(( ($(date +%s%N) - started) / 1000000 ))
+          code=$(docker inspect --format '{{.State.ExitCode}}' "$CONTAINER")
+          echo "docker stop took ${took} ms; the exit code is ${code}."
+          if [ "$code" != 0 ] || [ "$took" -ge 10000 ]; then
+            echo "::error::The server did not end by itself within 10 seconds with exit code 0."
+            exit 1
+          fi
+
+      - name: The container's log
+        if: failure() && steps.changes.outputs.build == 'true'
+        run: docker logs "$CONTAINER" 2>&1 | tail -n 300
+
+      - name: Remove the container
+        if: always() && steps.changes.outputs.build == 'true'
+        run: docker rm --force "$CONTAINER" > /dev/null 2>&1 || true

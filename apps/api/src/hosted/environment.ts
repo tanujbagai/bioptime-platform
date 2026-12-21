@@ -11,6 +11,7 @@
    Outside demo mode only the address, the data paths and the secrets are filled in. */
 import path from 'node:path';
 import { passwordSchema } from '@bioptime/domain';
+import { DEMO_PASSWORDS } from '../seed/passwords.js';
 
 export const PROFILES = ['hosted', 'desktop'] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -89,6 +90,12 @@ function originOf(address: string): string | null {
     if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) return null;
     return url.origin;
   } catch { return null; }
+}
+
+/** Is this one of the demo passwords the README publishes? The lockdown exists so that none of them opens an
+ *  administrator account, so none can be the operator's choice either. Compared as sign-in compares (NFKC). */
+export function isPublishedPassword(password: string): boolean {
+  return Object.values(DEMO_PASSWORDS).some((published) => published.normalize('NFKC') === password.normalize('NFKC'));
 }
 
 /** Why a hosted demo must not start as it is set up, or null. The staff lockdown keeps the README's passwords out of
@@ -180,15 +187,22 @@ export function planEnvironment(env: Readonly<Record<string, string | undefined>
     const workspaces = previewOn ? (given('OPEN_PREVIEW_WORKSPACES') ?? 'member,coach').split(',').map((w) => w.trim()) : [];
     const door = openAdminDoor({ workspaces, staffHelpers: given('DEMO_STAFF_HELPERS')?.trim() === '1' }, gate);
     if (door) return nothing(door);
-    adminPassword = given('DEMO_ADMIN_PASSWORD') ?? null;
+    // without spaces around it, as the preview password: a space pasted into a host's box with the password would
+    // otherwise become part of it, unseen, and the password as the operator knows it would not sign in
+    adminPassword = given('DEMO_ADMIN_PASSWORD')?.trim() ?? null;
     if (adminPassword !== null) {
       const checked = passwordSchema.safeParse(adminPassword);
       if (!checked.success) return nothing(`DEMO_ADMIN_PASSWORD was refused (${checked.error.issues[0]?.message ?? 'not a usable password'}): choose another, or leave it empty to keep administrator sign-in closed`);
+      if (isPublishedPassword(adminPassword)) return nothing('DEMO_ADMIN_PASSWORD was refused (it is one of the demo passwords the README publishes): choose another, or leave it empty to keep administrator sign-in closed');
     }
   } else {
     // one person's own computer (owner decision, 30 October 2026: "remove the login for now from the app and the
-    // website"); a web page in their browser must not reach the local server under another host name (DNS rebinding)
+    // website"); a web page in their browser must not reach the local server under another host name (DNS rebinding),
+    // nor from another origin: the development origins the server trusts by default (localhost:5173 and :8081, with
+    // credentials) would let any page served there open the administrator workspace and read what it answers. The
+    // app's windows and the portal are same-origin and need none
     fill('ALLOWED_HOSTS', `127.0.0.1:${port},localhost:${port}`);
+    fill('CORS_ORIGINS', '');
     fill('OPEN_PREVIEW', '1');
     if (given('DEMO_ADMIN_PASSWORD') !== undefined) notes.push('DEMO_ADMIN_PASSWORD is read by the hosted profile only: the administrator accounts keep the demo passwords here');
   }

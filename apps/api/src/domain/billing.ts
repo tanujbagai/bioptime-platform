@@ -30,7 +30,8 @@ export { BILLING_FEATURE } from './billingConstants.js';
 import { BILLING_FEATURE } from './billingConstants.js';
 import { randomId } from '../lib/ids.js';
 import { AppError, errors } from '../lib/errors.js';
-import { signToken, verifyToken } from '../lib/crypto.js';
+import { signToken } from '../lib/crypto.js';
+import { readBillingLink } from './linkTokens.js';
 import { j } from '../db/db.js';
 import { nextReference } from '../db/seq.js';
 import { hasPermission, permissionsFor, requireActor, requirePermission, requireRole } from '../auth/permissions.js';
@@ -608,9 +609,9 @@ const expired = () => errors.forbidden('This link has expired. Open the document
 /** Redeems a token: signature and expiry, an account that is still open, the module switched on for that person, and
  *  the access check again as that person. Returns the document presented for them. */
 export function resolveDocumentToken(ctx: Ctx, token: string) {
-  if (!token || token.length > 2000) throw expired();
-  const p = verifyToken<{ k?: unknown; d?: unknown; u?: unknown }>(ctx.config.TOKEN_SECRET, token);
-  if (!p || p.k !== 'billing' || typeof p.d !== 'string' || typeof p.u !== 'string') throw expired();
+  // signature, kind and time (api/domain/linkTokens.ts, as the preview gate reads the link)
+  const p = readBillingLink(ctx.config.TOKEN_SECRET, token);
+  if (!p) throw expired();
   const u = ctx.db.get<{ id: string; role: Role; email: string; name: string; state: string }>('SELECT id, role, email, name, state FROM users WHERE id = ?', [p.u]);
   if (!u || ['suspended', 'deactivated', 'closed'].includes(u.state)) throw expired();
   const as: Ctx = { ...ctx, actor: { id: u.id, role: u.role, email: u.email, name: u.name } };

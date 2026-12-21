@@ -300,7 +300,8 @@ test('a start that cannot be prepared is refused in one line: exit code 1, nothi
     // the administrator workspace open to everyone who has the address: never without the preview gate
     [{ BIOPTIME_PROFILE: 'hosted', DATA_DIR: dataOf('admin'), OPEN_PREVIEW_WORKSPACES: 'member,coach,admin', DEMO_ADMIN_PASSWORD: CHOSEN }, /OPEN_PREVIEW_WORKSPACES lists admin, .* or set PREVIEW_GATE_PASSWORD/, CHOSEN],
     [{ BIOPTIME_PROFILE: 'hosted', DATA_DIR: dataOf('helpers'), DEMO_STAFF_HELPERS: '1', PREVIEW_GATE_PASSWORD: ' ' }, /DEMO_STAFF_HELPERS=1 hands an administrator's reset link and authenticator code to anyone who has the address/],
-    // a data folder that cannot be one, and a setting the server will not take (these two are found while preparing)
+    // a data folder that cannot be one, and a setting the server will not take (these two are found once the secrets
+    // are generated: the folder cannot hold them, or the configuration is read with them in it)
     [{ BIOPTIME_PROFILE: 'hosted', DATA_DIR: aFile }, /the generated secrets could not be saved in .*: give the server a data folder it can write to \(DATA_DIR\)/],
     [{ BIOPTIME_PROFILE: 'hosted', DATA_DIR: dataOf('setting'), LABSTACK_MODE: 'real' }, /Invalid configuration: LABSTACK_MODE: /],
   ];
@@ -320,6 +321,56 @@ test('a start that cannot be prepared is refused in one line: exit code 1, nothi
     if (vars.DATA_DIR && !foundWhilePreparing(vars)) assert.equal(fs.existsSync(vars.DATA_DIR), false, 'refused before anything was written');
     if (vars.DATA_DIR && fs.existsSync(vars.DATA_DIR) && fs.statSync(vars.DATA_DIR).isDirectory()) assert.deepEqual(fs.readdirSync(vars.DATA_DIR), ['hosted-secrets.json'], 'no database was made');
   }
+});
+
+/** A free port below the kernel's range for automatically chosen ports (32768 and up on Linux, where CI runs): the test
+ *  below knocks on a port nobody should hold, and a port from freePort() could meanwhile be handed to a server that
+ *  another test file, running at the same time, starts with its own freePort(); a knock would then reach that server
+ *  and count as this start answering (seen once in a full run, 21 December 2026). */
+async function portNoOtherTestDraws(): Promise<number> {
+  for (let tries = 0; tries < 100; tries++) {
+    const candidate = 20000 + Math.floor(Math.random() * 10000);
+    const free = await new Promise<boolean>((resolve) => {
+      const s = net.createServer();
+      s.once('error', () => resolve(false));
+      s.listen(candidate, '127.0.0.1', () => s.close(() => resolve(true)));
+    });
+    if (free) return candidate;
+  }
+  throw new Error('no free port between 20000 and 29999');
+}
+
+test('a hosted demo that will be refused is refused before its port answers anything, so that no host ever sees it healthy', LIMIT, async () => {
+  const aFile = path.join(root, 'another file where the data folder should be');
+  fs.writeFileSync(aFile, 'not a folder');
+  const cases: Array<[string, Record<string, string>, RegExp]> = [
+    ['a published administrator password', { DEMO_ADMIN_PASSWORD: ` ${DEMO_PASSWORDS.admin} ` }, /DEMO_ADMIN_PASSWORD was refused \(it is one of the demo passwords the README publishes\)/],
+    ['a data folder that cannot hold the generated secrets', { DATA_DIR: aFile }, /the generated secrets could not be saved in .*: give the server a data folder it can write to \(DATA_DIR\)/],
+    ['a preview password that is too short', { PREVIEW_GATE_PASSWORD: 'short1' }, /PREVIEW_GATE_PASSWORD is shorter than 12 characters/],
+    ['a setting the server will not take', { LABSTACK_STANDIN_SPEED: 'fastest' }, /Invalid configuration: LABSTACK_STANDIN_SPEED: /],
+    ['a database the server would never see', { DATABASE_PATH: ':memory:' }, /DATABASE_PATH=:memory: cannot be prepared/],
+  ];
+  await Promise.all(cases.map(async ([name, vars, message]) => {
+    const port = await portNoOtherTestDraws();
+    const proc = launch(['--import', 'tsx', 'src/hosted.ts'], { cwd: API_ROOT, env: cleanEnv({ HOST: '127.0.0.1', PORT: String(port), BIOPTIME_PROFILE: 'hosted', DATA_DIR: path.join(root, 'refused before the port', name), ...vars }) });
+    let ended = false;
+    void proc.exit.then(() => { ended = true; });
+    // knock on the port all the time, from the start of the process until it has ended
+    let answered = 0;
+    while (!ended) {
+      const open = await new Promise<boolean>((resolve) => { const s = net.connect(port, '127.0.0.1'); s.on('connect', () => { s.destroy(); resolve(true); }); s.on('error', () => resolve(false)); });
+      if (open) answered++;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(await proc.exit, 1, `${name}:\n${proc.output()}`);
+    assert.equal(answered, 0, `${name}: the port answered ${answered} times before the refusal:\n${proc.output()}`);
+    const lines = proc.output().split('\n').filter((l) => l.startsWith('[bioptime-start] '));
+    assert.equal(lines.length, 1, `${name}:\n${proc.output()}`);
+    assert.match(lines[0]!, /^\[bioptime-start\] the server was not started: /, name);
+    assert.match(lines[0]!, message, name);
+    assert.doesNotMatch(proc.output(), /^\s+at /m, `${name}: no stack trace`);
+    assert.ok(!proc.output().includes(DEMO_PASSWORDS.admin), `${name}: the password is not repeated`);
+  }));
 });
 
 /* ---------- what a host or a slip does to a start ---------- */

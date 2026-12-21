@@ -32,7 +32,8 @@ import { madeByDef } from './route.js';
 import { OPEN_PREVIEW_RESTRICTED, OPEN_PREVIEW_WORKSPACES, endOpenPreviewSessions } from '../auth/openPreview.js';
 import { apiCacheControl, compressPayload, portalCacheControl, siteCacheControl, CACHE_DAY, CACHE_REVALIDATE } from './static-delivery.js';
 import { registerHostGuard } from './hostGuard.js';
-import { registerPreviewGate } from './previewGate.js';
+import { addressKey, registerPreviewGate } from './previewGate.js';
+import { SIGNED_LINKS, opensSignedLink } from './signedLinks.js';
 import { registerBodyBudget } from './bodyBudget.js';
 
 export const API_VERSION = '0.1.0';
@@ -66,9 +67,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.decorateRequest('rawBody', undefined as unknown as string);
 
   // the two request guards run before every other hook: the host-name guard first (ALLOWED_HOSTS, hostGuard.ts), then
-  // the preview gate (PREVIEW_GATE_PASSWORD, previewGate.ts). Each registers nothing while its variable is unset
+  // the preview gate (PREVIEW_GATE_PASSWORD, previewGate.ts). Each registers nothing while its variable is unset. The
+  // gate lets the phone app's document links through on their own (signedLinks.ts)
   registerHostGuard(app, config.allowedHosts);
-  const previewGate = registerPreviewGate(app, config);
+  const previewGate = registerPreviewGate(app, config, Date.now, (method, url, nowMs) => opensSignedLink(method, url, config.TOKEN_SECRET, nowMs));
 
   // keep the raw JSON for webhook signature checks
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -88,9 +90,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // with every visitor, and a host that got 429 from it would restart a healthy server
   const isHealthCheck = (req: { method: string; url: string }) => (req.method === 'GET' || req.method === 'HEAD') && req.url.split('?')[0] === '/api/health';
   // a refusal says how long to wait, from the limiter's own count, as Retry-After does in seconds: on a route limited
-  // per ten minutes that can be up to ten minutes
+  // per ten minutes that can be up to ten minutes. Callers are counted as the preview gate and the body allowance count
+  // them (previewGate.ts addressKey): by IPv4 address, and by the /64 network of an IPv6 address, which one customer
+  // holds whole, so that changing addresses inside it never starts a new count. Every route's own limit counts so too
   await app.register(rateLimit, {
     global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) || isHealthCheck(req),
+    keyGenerator: (req) => addressKey(req.ip),
     errorResponseBuilder: (_req, limit) => new AppError('RATE_LIMITED', limit.statusCode, `Too many requests. Try again in ${waitWords(limit.ttl)}.`),
   });
 
@@ -200,6 +205,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // those it opened for a workspace OPEN_PREVIEW_WORKSPACES no longer lists
   if (!config.openPreview) endOpenPreviewSessions({ db, config, actor: null, now: () => new Date().toISOString() });
   else endOpenPreviewSessions({ db, config, actor: null, now: () => new Date().toISOString() }, OPEN_PREVIEW_WORKSPACES.filter((w) => !config.openPreviewWorkspaces.includes(w)));
+  // the document links the preview gate lets through name their routes by address (signedLinks.ts): one moved without
+  // its entry would leave its documents behind the gate again, unseen, so the server does not start with the gate on
+  // and an entry that names no route
+  if (previewGate) {
+    const missing = Object.keys(SIGNED_LINKS).filter((p) => !app.hasRoute({ method: 'GET', url: p }));
+    if (missing.length) throw new Error(`preview gate: the document links it lets through name routes that do not exist (${missing.join(', ')}); update api/http/signedLinks.ts`);
+  }
   // the open preview switches routes off by their declared method and path (api/auth/openPreview.ts): one renamed without
   // its entry would silently stop being refused, so the server does not start with an entry that names no route
   if (config.openPreview) {

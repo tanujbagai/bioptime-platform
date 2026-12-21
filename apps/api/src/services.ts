@@ -45,7 +45,7 @@ export function createServices(config: Config, db: Db, log: (line: string) => vo
  *  status such as an earlier no-show is not repeated). */
 const ADOPTED_STATUS: Record<string, string> = { confirmed: 'CREATED', scheduled: 'PHLEBO_ASSIGNED', sample_collected: 'SAMPLE_COLLECTED', processing: 'SAMPLE_PROCESSED', results_ready: 'REPORT_DELIVERED', completed: 'REPORT_DELIVERED', cancelled: 'CANCELED' };
 
-/** Server start only (api/server.ts): the stand-in lives in this process, so the orders the demo seed placed (in the
+/** Server start only (api/serve.ts): the stand-in lives in this process, so the orders the demo seed placed (in the
  *  seed's own process) and those placed before a restart are unknown to it, and moving or cancelling such a booking was
  *  refused as "unknown order" (release round, 5 Nov 2026). Every booking that holds a stand-in order is handed to it
  *  as it stands. Not for the seed itself, which starts from an empty database. */

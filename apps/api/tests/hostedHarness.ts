@@ -153,11 +153,12 @@ export function rows<T = Record<string, unknown>>(databasePath: string, sql: str
   try { return db.prepare(sql).all(...params) as T[]; } finally { db.close(); }
 }
 
-/** Every credential the repository publishes for the demo: the seed's constants, anything of their shape in README.md or
- *  seed.ts, and whatever the README prints in code type on a line that names a demo account. */
+/** Every credential the repository publishes for the demo: the seed's constants, anything of their shape in README.md,
+ *  seed.ts or passwords.ts (where the seed's passwords are written), and whatever the README prints in code type on a
+ *  line that names a demo account. */
 export function publishedCredentials(): string[] {
   const readme = fs.readFileSync(path.join(PLATFORM_ROOT, 'README.md'), 'utf8');
-  const seed = fs.readFileSync(path.join(API_ROOT, 'src', 'seed', 'seed.ts'), 'utf8');
+  const seed = ['seed.ts', 'passwords.ts'].map((file) => fs.readFileSync(path.join(API_ROOT, 'src', 'seed', file), 'utf8')).join('\n');
   const shaped = [...(readme + seed).matchAll(/Demo-[A-Za-z]+-\d{4}!/g)].map((m) => m[0]);
   const onAccountLines = readme.split('\n').filter((l) => l.includes('demo.bioptime.test')).flatMap((l) => [...l.matchAll(/`([^`\s]{10,200})`/g)].map((m) => m[1]!));
   return [...new Set([...Object.values(DEMO_PASSWORDS), DEMO_MFA_SECRET, ...shaped, ...onAccountLines])];

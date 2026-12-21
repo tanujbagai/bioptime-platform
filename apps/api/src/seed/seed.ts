@@ -33,8 +33,9 @@ import * as coupons from '../domain/coupons.js';
 import { enableModulesForDemo } from '../domain/features.js';
 import { MODULES } from '../modules/index.js';
 import { seedShowcase } from './showcase.js';
+import { DEMO_PASSWORDS } from './passwords.js';
 
-export const DEMO_PASSWORDS = { member: 'Demo-Member-2026!', coach: 'Demo-Coach-2026!', admin: 'Demo-Admin-2026!', owner: 'Demo-Owner-2026!', rohan: 'Demo-Rohan-2026!', avinash: 'Demo-Avinash-2026!' };
+export { DEMO_PASSWORDS };
 export const DEMO_MFA_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'; // a fixed, synthetic TOTP secret for the seeded owner and admin, documented in the README
 
 /** The admin dashboard is for the two owners, Rohan and Avinash (owner decision, 30 October 2026): two separate owner

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { API_ROOT, PLATFORM_ROOT } from '../../src/config.js';
 import { openAdminDoor, planEnvironment, startupLines, PUBLISHED_SECRETS, SECRET_NAMES, HOSTED_TRUST_PROXY, type Plan, type Probes, type StartFacts } from '../../src/hosted/environment.js';
 import { generatedSecrets, SECRETS_FILE } from '../../src/hosted/secrets.js';
+import { DEMO_PASSWORDS } from '../../src/seed/seed.js';
 
 type Env = Record<string, string>;
 const ROOT = path.resolve('/srv/bioptime');
@@ -28,7 +29,7 @@ const HOSTED_DEFAULTS = {
 const DESKTOP = { BIOPTIME_PROFILE: 'desktop', DATA_DIR: path.resolve('/home/tester/Bioptime data') };
 const DESKTOP_DEFAULTS = {
   BIOPTIME_MODE: 'demo', HOST: '127.0.0.1', PORT: '3817', PUBLIC_ORIGIN: 'http://127.0.0.1:3817', ...dataPaths(DESKTOP.DATA_DIR),
-  ALLOWED_HOSTS: '127.0.0.1:3817,localhost:3817', OPEN_PREVIEW: '1', WEBSITE_DIR: HOME,
+  ALLOWED_HOSTS: '127.0.0.1:3817,localhost:3817', CORS_ORIGINS: '', OPEN_PREVIEW: '1', WEBSITE_DIR: HOME,
 };
 /** A value an operator might set for a variable: valid where the plan itself reads the value. */
 const operatorValue = (name: string): string => ({ BIOPTIME_MODE: 'demo', PORT: '8080', PUBLIC_ORIGIN: 'https://demo.example.org', OPEN_PREVIEW: '1', OPEN_PREVIEW_WORKSPACES: 'coach,admin', DEMO_STAFF_HELPERS: '1' } as Env)[name] ?? `set-by-the-operator-for-${name.toLowerCase()}`;
@@ -350,7 +351,10 @@ test('desktop: loopback only, the data folder it is given, every workspace open,
   const p = plan(DESKTOP);
   assert.deepEqual(p.set, DESKTOP_DEFAULTS);
   assert.deepEqual([p.profile, p.demo, p.lockStaff, p.adminPassword, p.dataDir], ['desktop', true, false, null, DESKTOP.DATA_DIR]);
-  for (const name of ['OPEN_PREVIEW_WORKSPACES', 'DEMO_STAFF_HELPERS', 'TRUST_PROXY', 'CORS_ORIGINS']) assert.ok(!(name in p.set), `${name} is left alone on the desktop`);
+  for (const name of ['OPEN_PREVIEW_WORKSPACES', 'DEMO_STAFF_HELPERS', 'TRUST_PROXY']) assert.ok(!(name in p.set), `${name} is left alone on the desktop`);
+  // no other origin is trusted, as on a host: the development origins the server trusts by default would otherwise be
+  // let in with credentials, and every workspace opens without a password here
+  assert.equal(p.set.CORS_ORIGINS, '');
   // the port and the address the app passes are used as they are, and the allowed hosts follow the port
   const passed = plan({ ...DESKTOP, PORT: '49231', PUBLIC_ORIGIN: 'http://127.0.0.1:49231' });
   assert.deepEqual([passed.set.PORT, passed.set.PUBLIC_ORIGIN, passed.set.ALLOWED_HOSTS], [undefined, undefined, '127.0.0.1:49231,localhost:49231']);
@@ -410,6 +414,26 @@ test('DEMO_ADMIN_PASSWORD: a usable one is kept for the lockdown, an unusable on
   const desktop = plan({ ...DESKTOP, DEMO_ADMIN_PASSWORD: 'short' });
   assert.deepEqual([desktop.refusal, desktop.adminPassword, desktop.lockStaff], [null, null, false]);
   assert.ok(desktop.notes.some((n) => /DEMO_ADMIN_PASSWORD is read by the hosted profile only/.test(n)));
+});
+
+test('DEMO_ADMIN_PASSWORD: spaces around it are not part of it, and one the README publishes is refused by the plan itself', () => {
+  // a space pasted into a host's box with the password cannot be seen there: the password is the one the operator knows
+  const chosen = 'a passphrase the operator chose';
+  for (const value of [` ${chosen}`, `${chosen} `, `\t${chosen}  `, ` ${chosen}\n`]) {
+    const p = plan({ BIOPTIME_PROFILE: 'hosted', DEMO_ADMIN_PASSWORD: value });
+    assert.deepEqual([p.refusal, p.adminPassword], [null, chosen], JSON.stringify(value));
+  }
+  // its length is counted without them
+  assert.match(plan({ BIOPTIME_PROFILE: 'hosted', DEMO_ADMIN_PASSWORD: '    short-1    ' }).refusal ?? '', /^DEMO_ADMIN_PASSWORD was refused \(Use at least 10 characters\)/);
+  // a published one is refused before anything is prepared (the plan's refusals come before the port opens), with
+  // spaces around it or in another Unicode form of the same characters, and never repeated
+  for (const published of [...Object.values(DEMO_PASSWORDS), ` ${DEMO_PASSWORDS.owner} `, 'Demo-Admin-2026\uFF01']) {
+    const p = plan({ BIOPTIME_PROFILE: 'hosted', DEMO_ADMIN_PASSWORD: published });
+    assert.equal(p.refusal, 'DEMO_ADMIN_PASSWORD was refused (it is one of the demo passwords the README publishes): choose another, or leave it empty to keep administrator sign-in closed', JSON.stringify(published));
+    assert.deepEqual([p.profile, p.set, p.generate, p.adminPassword], [null, {}, [], null]);
+  }
+  // the desktop does not read it at all
+  assert.equal(plan({ ...DESKTOP, DEMO_ADMIN_PASSWORD: DEMO_PASSWORDS.admin }).refusal, null);
 });
 
 /* ---------- what the plan may name, and what the log may say ---------- */

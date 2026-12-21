@@ -7,7 +7,11 @@
    - the gate cookie, set by the password page below;
    - X-Bioptime-Gate: Basic base64(user:password), the phone app's header (apps/mobile/src/lib/config.ts);
    - Authorization: Basic with the same value. The API reads Authorization only when it starts with Bearer, so this
-     does not disturb a session.
+     does not disturb a session;
+   - only for the one document it opens: a link of a few minutes that the phone app opens in its in-app browser,
+     which carries neither of the above (api/http/signedLinks.ts: GET or HEAD of exactly that address, with a token
+     this server signed for it that still counts, read as the route reads it). Only a caller who passed the gate and
+     is signed in can ask for one.
 
    Always open, matched on the raw request path with exact strings: GET and HEAD of /api/health (the host's health
    check), /favicon.ico, /portal/manifest.webmanifest and the icon files of /portal/icons/ (a browser fetches the
@@ -328,8 +332,10 @@ export type PreviewGate = {
 };
 
 /** Registers the gate as an onRequest hook and returns it, or registers nothing and returns null when no preview
- *  password is set. Call it before anything but the host-name guard adds a hook (api/http/app.ts). */
-export function registerPreviewGate(app: FastifyInstance, config: Pick<Config, 'previewGate' | 'SESSION_SECRET' | 'PUBLIC_ORIGIN' | 'dashboardDir'>, now: () => number = Date.now): PreviewGate | null {
+ *  password is set. Call it before anything but the host-name guard adds a hook (api/http/app.ts). `signedLink` says
+ *  whether a request opens a document link that is let through on its own (api/http/signedLinks.ts); without it, none
+ *  is. */
+export function registerPreviewGate(app: FastifyInstance, config: Pick<Config, 'previewGate' | 'SESSION_SECRET' | 'PUBLIC_ORIGIN' | 'dashboardDir'>, now: () => number = Date.now, signedLink?: (method: string, rawUrl: string, nowMs: number) => boolean): PreviewGate | null {
   const gate = config.previewGate;
   if (!gate) return null;
   const secure = /^https:\/\//i.test(config.PUBLIC_ORIGIN);
@@ -374,6 +380,7 @@ export function registerPreviewGate(app: FastifyInstance, config: Pick<Config, '
   app.addHook('onRequest', async (req, reply) => {
     if (alwaysOpen(req.method, req.url, files)) return;
     if (cookieValues(req.headers.cookie, GATE_COOKIE).some((value) => gateCookieValid(cookieKey, value, now()))) { answered.set(req.raw, 'passed'); return; }
+    if (signedLink?.(req.method, req.url, now())) { answered.set(req.raw, 'passed'); return; }
     const presented = presentedCredential(req);
     if (presented === undefined) return refuse(req, reply, 'missing', req.url);
     const address = addressKey(req.ip);
