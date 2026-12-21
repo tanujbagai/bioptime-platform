@@ -1,8 +1,8 @@
 # Production readiness
 
-The maintained checklist lives at [../../docs/PRODUCTION_READINESS.md](../../docs/PRODUCTION_READINESS.md)
-(the Bioptime documentation folder). This file keeps the blockers that depend on someone other than the engineer,
-with an owner and a status, so the platform README can point at one place.
+The maintained checklist is `PRODUCTION_READINESS.md` in the Bioptime documentation folder, which sits next to this
+repository's folder (`../../docs/` from here) and is not part of this repository. This file keeps the blockers that
+depend on someone other than the engineer, with an owner and a status, so the platform README can point at one place.
 
 | Blocker | Owner | Status (22 Oct 2026) |
 |---|---|---|
@@ -14,4 +14,4 @@ with an owner and a status, so the platform README can point at one place.
 | Legal review of terms and privacy; health-content reviewer | Bioptime | Draft notices on the site |
 | First owner account with a real authenticator; demo accounts off | Bioptime | Seed runs in demo mode only |
 | Owner-written website copy (about, services, testimonials) | Bioptime | CMS fields exist; testimonials were deliberately not seeded |
-| Package prices and enrolment policy values | Bioptime | The seeded prices are placeholders, unlabelled on screen since 24 Oct 2026 (owner decision; the checkout says the payment is simulated); policies default to current behaviour (see DECISIONS.md) |
+| Package prices and enrolment policy values | Bioptime | The seeded prices are placeholders, unlabelled on screen since 24 Oct 2026 (owner decision; the checkout says the payment is simulated); policies default to current behaviour (recorded in the internal decision log, which is not published with this repository) |

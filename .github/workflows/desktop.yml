@@ -1,12 +1,14 @@
 # The desktop app (apps/desktop): the Windows installer, the two macOS disk images and the Linux smoke test.
 # See docs/DESKTOP.md and .github/CI.md. It runs only when the release workflow calls it, or by hand.
 #
-# Nothing here was ever run on Windows or macOS before it was written: every line that only those runners can try is
-# marked UNTRIED below, with the research it rests on (the desktop research of 19 December 2026, which built and
-# started the same app on Linux and read electron-builder 26.18.0's own code). The Linux job was run in full on a
-# Linux machine first. Each Windows and macOS job ends by installing what it built and starting it once: that is the
-# only real start these builds get before a person downloads them. It does NOT exercise SmartScreen or Gatekeeper (a
-# file built on the same machine carries no download mark).
+# The lines that only a Windows or macOS runner can try were written from research (the desktop research of 19
+# December 2026, which built and started the same app on Linux and read electron-builder 26.18.0's own code), quoted
+# below where they rest on it. They first ran on GitHub on 19 December 2026, in Release runs 50528026043 and
+# 50528826725, and passed. Not run there yet: the steps that run only after a failure, the second and third attempts
+# of the macOS build, and the start without Rosetta. The Linux job was run in full on a Linux machine first. Each
+# Windows and macOS job ends by installing what it built and starting it once: that is the only real start these
+# builds get before a person downloads them. It does NOT exercise SmartScreen or Gatekeeper (a file built on the same
+# machine carries no download mark).
 #
 # No secret is used anywhere, and the build steps never see a GitHub token: with a token in its environment
 # electron-builder 26 may publish by itself ("If GH_TOKEN or GITHUB_TOKEN is defined - defaults to [{provider:
@@ -128,7 +130,7 @@ jobs:
         run: |
           if [ -f "$JOB_LOG" ]; then
             body=$(tail -n 80 "$JOB_LOG" | perl -ne 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; chomp; $_ = substr($_, 0, 300); s/%/%25/g; print $_, "%0A";')
-            echo "::error title=Desktop app on Linux, last 80 lines of the log::${body}"
+            echo "::error title=Desktop app on Linux (the last 80 lines of the log)::${body}"
           else
             echo "::error::the job failed before its log was started"
           fi
@@ -196,9 +198,10 @@ jobs:
         working-directory: apps/desktop
         run: npm test 2>&1 | tee -a "$JOB_LOG"
 
-      # UNTRIED on Windows. "A Windows NSIS x64 installer needs no signing configuration; electron-builder simply skips
-      # signing. It must be built on Windows (or with wine)" (research, builder). The cross-build here ran up to the
-      # NSIS step: packaging, the fuses, the icon (seven sizes from 16 to 256 pixels) and the inner archive.
+      # First run on Windows on 19 Dec 2026 (run 50528026043). "A Windows NSIS x64 installer needs no signing
+      # configuration; electron-builder simply skips signing. It must be built on Windows (or with wine)" (research,
+      # builder). The cross-build here ran up to the NSIS step: packaging, the fuses, the icon (seven sizes from 16 to
+      # 256 pixels) and the inner archive.
       - name: Build the installer
         working-directory: apps/desktop
         run: |
@@ -227,8 +230,9 @@ jobs:
           # a re-run of this job replaces the artifact of the earlier attempt instead of failing on the name
           overwrite: true
 
-      # UNTRIED: the installed-app check. Install silently, find Bioptime.exe, start it, ask it, close it politely,
-      # and fail unless within twenty seconds no Bioptime.exe remains and nothing listens on the port.
+      # The installed-app check (first run on 19 Dec 2026: health answered 5.2 s and 6.4 s after the start). Install
+      # silently, find Bioptime.exe, start it, ask it, close it politely, and fail unless within twenty seconds no
+      # Bioptime.exe remains and nothing listens on the port.
       # Where it lands: electron-builder 26.18.0 builds this installer with -DAPP_FILENAME=bioptime-desktop and without
       # INSTALL_MODE_PER_ALL_USERS (read from its own debug output in the cross-build here), and multiUser.nsh puts a
       # per-user install in $LocalAppData\Programs\${APP_FILENAME}. The search below does not depend on that name.
@@ -329,7 +333,7 @@ jobs:
         run: |
           if [ -f "$JOB_LOG" ]; then
             body=$(tail -n 80 "$JOB_LOG" | perl -ne 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; chomp; $_ = substr($_, 0, 300); s/%/%25/g; print $_, "%0A";')
-            echo "::error title=Desktop app on Windows, last 80 lines of the log::${body}"
+            echo "::error title=Desktop app on Windows (the last 80 lines of the log)::${body}"
           else
             echo "::error::the job failed before its log was started"
           fi
@@ -397,7 +401,8 @@ jobs:
         working-directory: apps/desktop
         run: npm test 2>&1 | tee -a "$JOB_LOG"
 
-      # UNTRIED on macOS. One arm64 runner builds both images: "electron-builder only repackages the prebuilt Electron
+      # First run on macOS on 19 Dec 2026 (run 50528026043; the first attempt built both images in both runs that day).
+      # One arm64 runner builds both images: "electron-builder only repackages the prebuilt Electron
       # zip of each architecture and this app has no native modules" (research, runners). "DMG creation with hdiutil
       # is a known intermittent failure on hosted macOS runners; the image maintainers' advice is retries with backoff"
       # (research, runners: runner-images issue 7522), and "The hdiutil retry built into electron-builder's dmg-builder
@@ -440,8 +445,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # UNTRIED. "Without a certificate electron-builder 26 does not sign a mac build at all. Ad-hoc signing has to be
-      # requested with mac.identity set to a single hyphen" (research, builder): check that it happened, and that each
+      # First run on 19 Dec 2026: both apps carried the ad-hoc signature and the right processor family. "Without a
+      # certificate electron-builder 26 does not sign a mac build at all. Ad-hoc signing has to be requested with
+      # mac.identity set to a single hyphen" (research, builder): check that it happened, and that each
       # app holds the processor family its folder says (the x64 app cannot be started natively here, so a mix-up
       # would otherwise go unnoticed: research, pitfalls).
       - name: Check the signatures and the processor families
@@ -485,11 +491,13 @@ jobs:
           retention-days: 14
           overwrite: true
 
-      # UNTRIED: the installed-app check, for each disk image. Mount it without the Finder window, copy the app out,
-      # start it with open -n, ask it, quit it with SIGTERM (the app then stops its server and ends), and fail unless
-      # within twenty seconds none of its processes remains and nothing listens on the port. The Intel image needs
-      # Rosetta on this Apple-chip runner; when it is missing and cannot be installed, that one start is skipped with a
-      # warning. settings.json chooses "This computer" in case the build carries a default server address.
+      # The installed-app check, for each disk image (first run on 19 Dec 2026). Mount it without the Finder window,
+      # copy the app out, start it with open -n, ask it (for up to two minutes, five for the Intel app), quit it with
+      # SIGTERM (the app then stops its server and ends), and fail unless within twenty seconds none of its processes
+      # remains and nothing listens on the port. The Intel image needs Rosetta on this Apple-chip runner, so it is
+      # started translated, not on an Intel Mac; when Rosetta is missing and cannot be installed, that one start is
+      # skipped with a warning. settings.json chooses "This computer" in case the build carries a default server
+      # address.
       - name: Open each disk image and start the app once
         working-directory: apps/desktop
         run: |
@@ -503,6 +511,12 @@ jobs:
           check() {
             image="$1"
             want="$2"
+            # Rosetta translates the Intel app as it starts, which is slow: its health answered 102 s, 122 s and 111 s
+            # after the start in the runs of 19 and 21 Dec 2026, the Apple-chip app's after 7 s or 8 s, and its three
+            # page fetches took about 21 s once. So the Intel app gets five minutes, and 30 s for each page.
+            limit=120
+            fetch=15
+            if [ "$want" = x86_64 ]; then limit=300; fetch=30; fi
             if [ "$want" = x86_64 ] && ! arch -x86_64 /usr/bin/true > /dev/null 2>&1; then
               # only softwareupdate runs as root; its log is the runner's own file
               { sudo -n softwareupdate --install-rosetta --agree-to-license; } > "$RUNNER_TEMP/rosetta.log" 2>&1 || true
@@ -534,22 +548,22 @@ jobs:
             started=$(date +%s)
             open -n "$app" || fail "open -n refused to start the app from $image"
             ready=no
-            while [ $(( $(date +%s) - started )) -lt 120 ]; do
+            while [ $(( $(date +%s) - started )) -lt "$limit" ]; do
               # the answer first, then the match: grep -q at the end of a pipe can cut curl off, and pipefail fails
               health=$(curl -fsS --max-time 5 "$base/api/health" 2> /dev/null || true)
               if grep -q '"ok":true' <<< "$health"; then ready=yes; break; fi
               sleep 2
             done
-            [ "$ready" = yes ] || fail "$base/api/health did not answer within two minutes ($image)"
+            [ "$ready" = yes ] || fail "$base/api/health did not answer within $limit s ($image)"
             say "$image: health answered $(( $(date +%s) - started )) s after the start"
 
-            curl -fsS --max-time 15 "$base/" -o "$RUNNER_TEMP/home.html" || fail "/ did not answer ($image)"
+            curl -fsS --max-time "$fetch" "$base/" -o "$RUNNER_TEMP/home.html" || fail "/ did not answer ($image)"
             grep -q 'All of Bioptime, running here' "$RUNNER_TEMP/home.html" || fail "/ is not the built-in site ($image)"
-            curl -fsS --max-time 15 "$base/login/client" -o /dev/null || fail "/login/client did not answer ($image)"
+            curl -fsS --max-time "$fetch" "$base/login/client" -o /dev/null || fail "/login/client did not answer ($image)"
             manifest="$app/Contents/Resources/payload/apps/api/media/exercises/manifest.json"
             poster=$(node -p 'require(process.argv[1]).items[0].poster' "$manifest")
             expected=$(node -p 'require(process.argv[1]).items[0].posterSha256' "$manifest")
-            curl -fsS --max-time 15 "$base/api/public/media/exercises/$poster" -o "$RUNNER_TEMP/poster.jpg" || fail "the poster $poster did not answer ($image)"
+            curl -fsS --max-time "$fetch" "$base/api/public/media/exercises/$poster" -o "$RUNNER_TEMP/poster.jpg" || fail "the poster $poster did not answer ($image)"
             [ "$(shasum -a 256 "$RUNNER_TEMP/poster.jpg" | awk '{print $1}')" = "$expected" ] || fail "the poster $poster does not match the file the app ships ($image)"
             say "$image: /, /login/client and the poster $poster answered"
 
@@ -583,7 +597,7 @@ jobs:
         run: |
           if [ -f "$JOB_LOG" ]; then
             body=$(tail -n 80 "$JOB_LOG" | perl -ne 's/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g; chomp; $_ = substr($_, 0, 300); s/%/%25/g; print $_, "%0A";')
-            echo "::error title=Desktop app on macOS, last 80 lines of the log::${body}"
+            echo "::error title=Desktop app on macOS (the last 80 lines of the log)::${body}"
           else
             echo "::error::the job failed before its log was started"
           fi

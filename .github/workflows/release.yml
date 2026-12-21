@@ -3,7 +3,9 @@
 # Bioptime-mac-arm64.dmg and Bioptime-mac-x64.dmg), then the job `publish` writes SHA256SUMS.txt and makes the release:
 # - A change on main (or a run started by hand on main): a normal release, tag build-<run number>, marked latest, and
 #   only when every file was built and checked. The stable links
-#   https://github.com/tanujbagai/bioptime-platform/releases/latest/download/<file name> then fetch its files.
+#   https://github.com/tanujbagai/bioptime-platform/releases/latest/download/<file name> then fetch its files. A re-run
+#   of an older run is published without "latest" when a newer build-<n> is the latest release already. Keep this
+#   file's name: the tags and that rule use its run numbers, which GitHub counts from 1 for each workflow.
 # - A pull request: the builds only; their files stay on the run's page for 14 days. A pull request from a branch of
 #   THIS repository that carries the label preview-release also gets a pre-release, tag preview-pr-<number>, replaced
 #   on every run and never marked latest. It may lack a file whose build failed; its notes then say which.
@@ -20,7 +22,7 @@ on:
       - 'packages/**'
       - 'package.json'
       - 'package-lock.json'
-      - 'Dockerfile'
+      - 'tsconfig.base.json'
       - 'release-server.txt'
       - '.github/workflows/release.yml'
       - '.github/workflows/android.yml'
@@ -33,7 +35,7 @@ on:
       - 'packages/**'
       - 'package.json'
       - 'package-lock.json'
-      - 'Dockerfile'
+      - 'tsconfig.base.json'
       - 'release-server.txt'
       - '.github/workflows/release.yml'
       - '.github/workflows/android.yml'
@@ -88,7 +90,8 @@ jobs:
     name: Publish
     needs: [android, desktop]
     # main (a push, or a run by hand on main): a normal release, only when both workflows passed. desktop.yml passes
-    # only when its three jobs did, and each desktop file was installed and started on its own system first.
+    # only when its three jobs did: the Windows installer was installed and started on Windows, and each Mac app was
+    # started on an Apple-chip Mac, the Intel one under Rosetta (skipped with a warning when Rosetta is missing).
     # A pull request: a preview, only from a branch of this repository that carries the label preview-release, and
     # when at least one of the two workflows passed. Anything else ends after the builds.
     if: >-
@@ -218,6 +221,9 @@ jobs:
                 0) echo "The APK is signed with a key made for this build only, so Android refuses to install it over any other Bioptime build: remove the old app first (this deletes what it kept on the phone)." ;;
                 *) echo "If Android refuses to install the APK over an older Bioptime app, remove the old app first (this deletes what it kept on the phone)." ;;
               esac
+              # true while apps/mobile is version 1.0.0 (version code 2 in app/build.gradle): change it with the version
+              echo
+              echo "A phone with the earlier Bioptime app, version 2.16.0, must remove that app first: this APK is version 1.0.0, with a lower version number and another signature, so Android will not install it over 2.16.0. Removing 2.16.0 deletes what that app kept on the phone."
               echo
               case "${SERVER_SOURCE}" in
                 variable | file)
@@ -263,6 +269,19 @@ jobs:
         run: |
           read -r -a files <<< "${FILES}"
           refs="repos/${GITHUB_REPOSITORY}/git/refs"
+          # gh's error output on one line, for a message
+          said() { tr '\n' ' ' < "$1" 2> /dev/null | sed 's/ *$//' | cut -c 1-300 || true; }
+          # GitHub's refusal of the commit itself: HTTP 403 or 404 from the API, what GitHub answers a workflow's token
+          # that may not tag or release a commit. These lines never count: a file upload's, a rate limit's (GitHub may
+          # answer that with 403 too), the one gh adds when removing its own draft failed, and gh's check for a release
+          # under the tag (a read, which this job's token may always make; its answer has no message, so a rate limit
+          # there does not say so). Any other failure, such as a network error or an HTTP 502, is a passing one: it is
+          # tried again, never taken for a refusal.
+          refused() {
+            awk '{ s = tolower($0) } s ~ /uploads\.github\.com|rate limit|cleaning up draft failed/ { next }
+              s ~ /error checking for existing release|\/releases\/tags\// { next }
+              /HTTP (403|404)/ { found = 1 } END { exit !found }' "$1"
+          }
           if [ "${MODE}" = preview ]; then
             # The previous preview of this pull request goes first: its release (a draft left by an interrupted run as
             # well), then its tag, in two calls that tolerate a missing tag. All builds are done before this point.
@@ -282,55 +301,116 @@ jobs:
               echo "::error::${TAG} is published already (by an earlier attempt of this run); start a new run to publish again"
               exit 1
             fi
-            # explicit: /releases/latest/download/<file name> must follow the newest normal release
+            # /releases/latest/download/<file name> must follow the newest normal release, so a re-run of an older run
+            # (its run number is lower than the latest build's) never takes "latest" from a newer build. Explicit either
+            # way: GitHub marks a newly published release latest unless told not to.
+            latest=''
+            for attempt in 1 2 3; do
+              if latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest-error.txt"); then
+                break
+              fi
+              # not found: no release yet
+              latest=''
+              if grep -q 'HTTP 404' "$RUNNER_TEMP/latest-error.txt"; then break; fi
+              if [ "${attempt}" = 3 ]; then
+                echo "::error::the latest release could not be read, so it is not known whether ${TAG} is the newest build: $(said "$RUNNER_TEMP/latest-error.txt")"
+                exit 1
+              fi
+              sleep $((attempt * 10))
+            done
             flags=(--latest)
+            if [[ "${latest}" =~ ^build-([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -gt "${GITHUB_RUN_NUMBER}" ]; then
+              echo "::warning::${latest} is newer than this build: ${TAG} is not marked latest, and the stable links stay on ${latest}"
+              flags=(--latest=false)
+            fi
           fi
-          # The tag goes on the commit that was built. GITHUB_TOKEN may not tag a commit that changes a workflow file
-          # compared with the default branch (the pull request that brings these workflows does); then gh makes the tag
-          # from the head of the default branch, and the notes say so. A tag left by an earlier attempt counts.
+          # The tag goes on the commit that was built (GitHub accepted that for pull request #1, which changes workflow
+          # files, on 19 and 21 Dec 2026). A tag that is there already on that commit counts: left by an earlier
+          # attempt, or made by a call whose answer was lost. A refusal leads to the fallback below; any other failure
+          # is tried again, then stops the job.
           tagged=no
-          if gh api --method POST "${refs}" -f "ref=refs/tags/${TAG}" -f "sha=${SOURCE_SHA}" > /dev/null 2> "$RUNNER_TEMP/tag-error.txt"; then
-            tagged=yes
-          else
+          for attempt in 1 2 3; do
+            if gh api --method POST "${refs}" -f "ref=refs/tags/${TAG}" -f "sha=${SOURCE_SHA}" > /dev/null 2> "$RUNNER_TEMP/tag-error.txt"; then
+              tagged=yes
+              break
+            fi
             at=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq .object.sha 2> /dev/null) || at=''
             if [ "${at}" = "${SOURCE_SHA}" ]; then
               tagged=yes
+              break
             elif [ -n "${at}" ]; then
               # never publish new files under a tag that names another commit
               echo "::error::the tag ${TAG} exists already, on commit ${at}: delete it (and a release that uses it) by hand, then run this again"
               exit 1
             fi
-          fi
+            if refused "$RUNNER_TEMP/tag-error.txt"; then break; fi
+            if [ "${attempt}" = 3 ]; then
+              echo "::error::the tag ${TAG} could not be made on ${SOURCE_SHA}: $(said "$RUNNER_TEMP/tag-error.txt")"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
           cd release
           # With files, gh makes a draft, uploads every file and only then publishes (it removes the draft when an
-          # upload fails), so a release is never seen with files missing. Never --clobber.
-          create() { gh release create "${TAG}" "${files[@]}" --title "${TITLE}" --notes-file "$1" "${flags[@]}"; }
-          if [ "${tagged}" = yes ] && create "$RUNNER_TEMP/notes.md"; then
+          # upload or the publishing fails), so a release is never seen with files missing. Never --clobber. Up to
+          # three attempts; one that failed but left the release published (the answer was lost on its way back) counts
+          # as done. A refusal ends the attempts at once.
+          publish() {
+            local try
+            for try in 1 2 3; do
+              if gh release create "${TAG}" "${files[@]}" --title "${TITLE}" --notes-file "$1" "${flags[@]}" 2> "$RUNNER_TEMP/create-error.txt"; then
+                return 0
+              fi
+              cat "$RUNNER_TEMP/create-error.txt" >&2
+              if [ "$(gh release view "${TAG}" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
+                echo "${TAG} is published all the same: gh's answer was lost on its way back"
+                return 0
+              fi
+              if refused "$RUNNER_TEMP/create-error.txt"; then return 1; fi
+              if [ "${try}" -lt 3 ]; then sleep $((try * 10)); fi
+            done
+            return 1
+          }
+          if [ "${tagged}" = yes ] && publish "$RUNNER_TEMP/notes.md"; then
             echo "Published ${TAG} on ${SOURCE_SHA}"
+          elif [ "${tagged}" = yes ] && ! refused "$RUNNER_TEMP/create-error.txt"; then
+            # a passing error never moves the tag: it stays on the built commit for the next attempt
+            echo "::error::${TAG} could not be published (three attempts): $(said "$RUNNER_TEMP/create-error.txt")"
+            exit 1
           else
+            # GitHub refused the tag on the built commit, or the release on that tag: the tag is made from the head of
+            # the default branch instead, and the run and the notes say why. A safety net: not needed so far.
             if [ "${tagged}" = yes ]; then
-              echo "::warning::GitHub refused the release on the tag at ${SOURCE_SHA}; making the tag from the head of the default branch instead"
+              why="GitHub refused the release on a tag there ($(said "$RUNNER_TEMP/create-error.txt"))"
               gh api --method DELETE "${refs}/tags/${TAG}" > /dev/null 2>&1 || true
-              why='GitHub refused the release on a tag there'
             else
-              echo "::warning::GitHub refused the tag ${TAG} on ${SOURCE_SHA} ($(tr '\n' ' ' < "$RUNNER_TEMP/tag-error.txt" | cut -c 1-300)); making it from the head of the default branch instead"
-              why='GitHub refused the tag there (usually because that commit changes workflow files, which a workflow may not tag)'
+              why="GitHub refused the tag there ($(said "$RUNNER_TEMP/tag-error.txt"))"
             fi
+            echo "::warning::the tag ${TAG} is not on ${SOURCE_SHA}: ${why}; it is made from the head of the default branch instead"
             {
               cat "$RUNNER_TEMP/notes.md"
               echo
               echo "The tag ${TAG} is not on commit ${SOURCE_SHA}: ${why}, so it was made from the head of the default branch when this was published. The \"Source code\" archives GitHub adds below are of the tagged commit, which can differ from the commit built: the commit named at the top is the one these files come from."
             } > "$RUNNER_TEMP/notes-fallback.md"
-            create "$RUNNER_TEMP/notes-fallback.md"
+            if ! publish "$RUNNER_TEMP/notes-fallback.md"; then
+              echo "::error::${TAG} could not be published: $(said "$RUNNER_TEMP/create-error.txt")"
+              exit 1
+            fi
           fi
-          url=$(gh release view "${TAG}" --json url --jq .url)
+          # the release is out: a failure to read its address only makes the summary plainer
+          url=$(gh release view "${TAG}" --json url --jq .url 2> /dev/null) || url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
           {
             echo "### Published: ${TITLE}"
             echo "${url}"
             echo
             if [ "${MODE}" = release ]; then
-              echo "The stable links now fetch these files:"
-              base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download"
+              if [ "${flags[0]}" = --latest ]; then
+                echo "The stable links now fetch these files:"
+                base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download"
+              else
+                echo "Not marked latest (a newer build is): this release's own links:"
+                base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+              fi
             else
               echo "This preview's links (they stay the same while the pull request is open):"
               base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"

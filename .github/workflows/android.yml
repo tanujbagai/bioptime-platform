@@ -170,7 +170,8 @@ jobs:
 
       # The Bioptime upload key when all four secrets are set: the keystore goes to the runner's temporary folder,
       # outside the checkout (app/build.gradle refuses a keystore inside the repository), and is checked here with the
-      # store password and the alias. Otherwise the throwaway key below, as before. No value is ever printed.
+      # store password, the alias and the key password. Otherwise the throwaway key below, as before. No value is ever
+      # printed.
       - name: Choose the signing key
         id: key
         env:
@@ -204,12 +205,59 @@ jobs:
             echo "::error::the keystore in ANDROID_KEYSTORE_BASE64 does not open with ANDROID_KEYSTORE_PASSWORD, or holds no key named as ANDROID_KEY_ALIAS says"
             exit 1
           fi
-          # signing a certificate request needs the key itself, so this checks the key password (a PKCS12 keystore has
-          # one password for both, and keytool then uses the store password)
-          if ! keytool -certreq -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD -alias "${KEY_ALIAS}" -keypass:env KEY_PASSWORD -file /dev/null > /dev/null 2>&1; then
-            echo "::error::the key named in ANDROID_KEY_ALIAS does not open with ANDROID_KEY_PASSWORD"
-            exit 1
-          fi
+          # The key itself, opened as the Android Gradle plugin opens it: a KeyStore of Java's default type, loaded with
+          # the store password, then getEntry with the key password, run with the JDK set up above. (keytool cannot
+          # check this: for a PKCS12 keystore it ignores the key password and uses the store password.) The alias and
+          # the passwords reach the check through its environment, never its command line, and it prints nothing.
+          cat > "$RUNNER_TEMP/KeyCheck.java" <<'EOF'
+          import java.io.FileInputStream;
+          import java.security.KeyStore;
+
+          // exit 0: the key opens; 2: the alias names no private key; 3: the key does not open with the key password;
+          // 4: the keystore does not load as a KeyStore of the default type (a JCEKS keystore, for example)
+          public class KeyCheck {
+            public static void main(String[] args) {
+              int code;
+              try {
+                KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
+                try (FileInputStream in = new FileInputStream(args[0])) {
+                  store.load(in, System.getenv("KEYSTORE_PASSWORD").toCharArray());
+                } catch (Exception e) {
+                  System.exit(4);
+                }
+                String alias = System.getenv("KEY_ALIAS");
+                if (!store.isKeyEntry(alias)) {
+                  code = 2;
+                } else {
+                  KeyStore.PasswordProtection key = new KeyStore.PasswordProtection(System.getenv("KEY_PASSWORD").toCharArray());
+                  code = store.getEntry(alias, key) instanceof KeyStore.PrivateKeyEntry ? 0 : 2;
+                }
+              } catch (Exception e) {
+                code = 3;
+              }
+              System.exit(code);
+            }
+          }
+          EOF
+          checked=0
+          java "$RUNNER_TEMP/KeyCheck.java" "$keystore" > "$RUNNER_TEMP/key-check.txt" 2>&1 || checked=$?
+          case "${checked}" in
+            0) ;;
+            2)
+              echo "::error::ANDROID_KEY_ALIAS names an entry of the keystore that holds no private key, so it cannot sign"
+              exit 1 ;;
+            3)
+              echo "::error::the key named in ANDROID_KEY_ALIAS does not open with ANDROID_KEY_PASSWORD"
+              exit 1 ;;
+            4)
+              # keytool works out the kind; the Android build uses Java's default kind, which reads PKCS12 and JKS
+              echo "::error::the keystore in ANDROID_KEYSTORE_BASE64 opens with keytool, but not the way the Android build opens it: the build reads PKCS12 and JKS keystores only (not JCEKS, for example). Make it as .github/CI.md says"
+              exit 1 ;;
+            *)
+              echo "::error::the check of the key could not run (java ended with code ${checked}):"
+              cat "$RUNNER_TEMP/key-check.txt"
+              exit 1 ;;
+          esac
           {
             echo "upload-signed=1"
             echo "store=$keystore"

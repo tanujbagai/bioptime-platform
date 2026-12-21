@@ -46,10 +46,15 @@ release:
 
 - **Installing:** `docs/DOWNLOADS.md`, written for people who are not developers. No file carries a publisher's
   signature yet, so Android, Windows and macOS each warn before the first start.
+- **The Android app** is built from this repository's app, version 1.0.0 (version code 2). The earlier Bioptime app
+  2.16.0 (version code 30) was built from source that is not in this repository. A phone that has 2.16.0 must remove
+  it before this APK installs: this APK has a lower version number and another signature, so Android will not install
+  it over that one. Removing 2.16.0 deletes what that app kept on the phone.
 - **When a release appears:** after a push to `main` that changes the apps or the platform, once every file has been
   built and checked. Until the first one, the links answer "Not Found". A pull request from a branch of this repository
   that carries the label `preview-release` gets a pre-release called "Preview of pull request #<number>" instead,
-  which these links never fetch.
+  which these links never fetch: its files are at
+  `https://github.com/tanujbagai/bioptime-platform/releases/download/preview-pr-<number>/<file name>`.
 - **The hosted demo:** `docs/HOSTING.md` puts it on Render's free plan, starting from
   https://render.com/deploy?repo=https://github.com/tanujbagai/bioptime-platform (the link deploys the default branch,
   so it works once `Dockerfile`, `.dockerignore` and `render.yaml` are there). On the free plan the demo sleeps after
@@ -181,7 +186,7 @@ The API reads `platform/.env` (never committed) and then the process environment
 | `GOOGLE_SIGN_IN_WEB_CLIENT_ID`, `GOOGLE_SIGN_IN_IOS_CLIENT_ID`, `GOOGLE_SIGN_IN_ANDROID_CLIENT_ID` | empty | Sign in with Google for members: the owner's Google Cloud OAuth client IDs (public identifiers, returned by `GET /public/config`); Google is offered once any is set |
 | `APPLE_SIGN_IN_BUNDLE_IDS`, `APPLE_SIGN_IN_SERVICES_ID` | empty, empty | Sign in with Apple for members: the app's bundle IDs (comma list; the app's is `com.bioptime.app`, with Sign in with Apple enabled on it in the Apple Developer Program) and the Services ID for the web and Android flows. Apple is offered once either is set and Apple's signing keys can be fetched; with every default empty neither button is offered. Demo mode also offers the stand-in provider |
 | `JOBS_ENABLED`, `RATE_LIMITS`, `TRUST_PROXY` | `true`, `on`, empty | Background jobs in the server process; per-IP limits; which proxies may set `X-Forwarded-For` |
-| `PREVIEW_GATE_PASSWORD`, `PREVIEW_GATE_USER` | empty, `bioptime` | One shared password in front of everything the server answers except the health check (at least 8 characters; empty means no gate). The phone app sends the user name and password a tester types under Server (testers) |
+| `PREVIEW_GATE_PASSWORD`, `PREVIEW_GATE_USER` | empty, `bioptime` | One shared password in front of everything the server answers except the health check (at least 12 characters; empty means no gate). The phone app sends the user name and password a tester types under Server (testers) |
 | `ALLOWED_HOSTS` | empty | The `host:port` values the server answers to (any other gets 421); empty means every host. The desktop app sets it |
 
 The app reads `EXPO_PUBLIC_API_BASE` and `EXPO_PUBLIC_ALLOW_SERVER_OVERRIDE` (see Mobile app). The end-to-end scripts read
@@ -383,9 +388,9 @@ Last runs reported on 24 October 2026, each against its own freshly seeded scrat
 `e2e_dashboard.py` 138 of 138, `e2e_website.py` 55 of 55, `e2e_habits.py` 28 of 28, `e2e_modules.py` 270 of 270,
 `e2e_growth.py` 83 of 83 and `check_portal_motion.py` 158 of 158. Later changes that day were not re-run through them.
 
-The API tests on 19 December 2026, with the command CI uses (`.github/CI.md`), Node 24.24.0 and `TZ=UTC`: 726 tests
-in 76 files, 724 passed, 0 failed, 2 skipped (a website test without the website folder next to the repository, and a
-file-permission test, which cannot work when run as root). The desktop app's unit tests the same day: 88 of 88. The
+The API tests on 21 December 2026, with the command CI uses (`.github/CI.md`), Node 24.24.0 and `TZ=UTC`: 780 tests
+in 82 files, 778 passed, 0 failed, 2 skipped (a website test without the website folder next to the repository, and a
+file-permission test, which cannot work when run as root). The desktop app's unit tests the same day: 102 of 102. The
 24 October results and the table below are older.
 
 `npm run api:test` on 24 October 2026: 438 tests in 41 files; 437 passed and one failed, `portalShared` "modules page:

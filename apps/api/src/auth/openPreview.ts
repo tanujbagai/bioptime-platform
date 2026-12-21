@@ -11,7 +11,8 @@
    this server contact arbitrary hosts, read or write outside its data folders, lock the owner out of the demo, or leave
    a lasting way in after the preview is switched off are refused with 403 OPEN_PREVIEW_RESTRICTED (OPEN_PREVIEW_RESTRICTED
    below; def() in api/http/route.ts applies it after the role, permission and feature checks; the audit of every
-   route is in docs/DECISIONS.md, "Open preview"). Everything else in the admin dashboard works. */
+   route is in the internal decision log, which is not published with this repository). Everything else in the admin
+   dashboard works. */
 import type { FastifyRequest } from 'fastify';
 import type { Ctx } from '../context.js';
 import type { OpenPreviewWorkspaceName } from '../config.js';
@@ -82,7 +83,7 @@ export function endOpenPreviewSessions(ctx: Ctx, workspaces?: readonly OpenPrevi
 type Restriction = {
   /** The plain message the caller sees. */
   message: string;
-  /** Why it is refused, for the audit in docs/DECISIONS.md and the OpenAPI note. */
+  /** Why it is refused, for the audit of this list (in the internal decision log, not published with this repository). */
   why: 'lockout' | 'lasting-access';
   /** Refused only when this answers true (the route acts on, or as, a preview account or a staff account); always
    *  refused without it. */
@@ -99,7 +100,8 @@ const OFF = 'This is switched off while Bioptime opens without signing in';
 const PREVIEW_ACCOUNT = 'This account opens Bioptime for everyone while signing in is switched off';
 
 /** The routes refused while the open preview is on, keyed "METHOD /path" as def() declares them. The audit behind the
- *  list (every admin, integration, settings and import route) is in docs/DECISIONS.md, "Open preview". */
+ *  list (every admin, integration, settings and import route) is in the internal decision log, which is not published
+ *  with this repository. */
 export const OPEN_PREVIEW_RESTRICTED: Readonly<Record<string, Restriction>> = {
   // staff accounts and their access: a privileged account made or changed by whoever holds the link would outlast the
   // preview, and a demoted or reset owner is locked out

@@ -28,7 +28,10 @@ address, if any, is built into the apps.
   into the main branch and every file has been built and checked.
 - **A release called "Preview of pull request #...":** a test build of work that nobody has reviewed or merged yet.
   It is marked as a pre-release, the links above never point at it, and it may lack some files. Use it only when you
-  were asked to try that pull request.
+  were asked to try that pull request. Its files have links of their own: the address
+  `https://github.com/tanujbagai/bioptime-platform/releases/download/preview-pr-<number>/<file name>`, with the pull
+  request's number and a file name from the table. For example, the APK of the preview of pull request 1, while that
+  preview exists: https://github.com/tanujbagai/bioptime-platform/releases/download/preview-pr-1/Bioptime-android.apk
 - **A hosted Bioptime demo** has the same buttons on its own website, at its address followed by `/download`.
 
 ## Android
@@ -44,14 +47,19 @@ The app holds all three doors of Bioptime: the member app, and the coach and adm
 5. Open the app and connect it to a server (see "Point the phone app at a server" below), unless the release notes say
    that a server address is built in.
 
+**A phone with the earlier Bioptime app, version 2.16.0,** must remove that app first, then install this one. This
+app is version 1.0.0, built from this project's own source: it has a lower version number and another signature, so
+Android will not install it over 2.16.0. Removing 2.16.0 deletes what that app kept on the phone.
+
 **If the phone refuses to install it over a Bioptime app that is already there,** remove the old app first, then
 install again. Removing it clears what that app kept on the phone.
 
-Why that happens: Android installs a new version over an old one only when both were signed with the same key. Until
-the project's owner gives GitHub the Bioptime signing key (`.github/CI.md`, "Signing the APK"), every build is signed
-with a key made for that build alone, so every new build needs the old app removed first. Once the key is there, every
-build is signed with it, and a new build should install over the previous one and keep its data; that has not been
-tried yet. The notes of each release say which key signed its APK.
+Why that happens: Android installs a new version over an old one only when both were signed with the same key, and the
+new one's version number is not lower. Until the project's owner gives GitHub a Bioptime upload key, made as
+`.github/CI.md` describes ("Signing the APK"), every build is signed with a key made for that build alone, so every new
+build needs the old app removed first. Once the key is there, every build is signed with it, and a new build should
+install over the previous one and keep its data; that has not been tried yet, and it never applies to 2.16.0. The
+notes of each release say which key signed its APK.
 
 ## Windows
 
@@ -130,7 +138,9 @@ release notes say which. To set or change it:
 2. Type the server's address into "Address": `https://` and the host name, nothing after it.
 3. Leave "Preview username" and "Preview password" empty, unless the person who runs the server gave you a preview
    password. Then type `bioptime` into "Preview username" and that password into "Preview password".
-4. Press "Use this address". The app answers with a line that starts "Now using", followed by the address.
+4. Press "Use this address". The app answers with a line that starts "Now using", followed by the address. If it says
+   instead that the address could not be reached, the server may be asleep (see below): the address is kept all the
+   same.
 5. Go back to the first screen and choose your door.
 
 Already signed in? Members find the same screen under Profile, Settings, About, "Server (testers)". Coaches and
