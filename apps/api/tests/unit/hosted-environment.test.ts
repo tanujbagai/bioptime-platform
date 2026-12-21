@@ -105,13 +105,43 @@ test('hosted: the port and the public address come from the platform, the proxy 
 test('hosted: the data folder is DATA_DIR, else /data when it can be written to, else the folder beside the program', () => {
   assert.equal(plan({ BIOPTIME_PROFILE: 'hosted' }, probes([HOME, '/data'], ['/data'])).dataDir, '/data');
   assert.deepEqual(plan({ BIOPTIME_PROFILE: 'hosted' }, probes([HOME, '/data'], ['/data'])).set.DATABASE_PATH, path.join('/data', 'bioptime.sqlite'));
-  assert.equal(plan({ BIOPTIME_PROFILE: 'hosted' }, probes([HOME, '/data'], [])).dataDir, DATA, '/data exists but cannot be written to');
+  assert.equal(plan({ BIOPTIME_PROFILE: 'hosted' }, probes([HOME, '/data'], [API])).dataDir, DATA, '/data exists but cannot be written to');
   const own = path.resolve('/var/lib/bioptime');
   const explicit = plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: own }, probes([HOME, '/data'], ['/data']));
   assert.equal(explicit.dataDir, own);
   assert.deepEqual(Object.fromEntries(Object.entries(explicit.set).filter(([k]) => k in dataPaths(''))), dataPaths(own));
   assert.equal(plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: 'storage/demo' }).dataDir, path.join(API, 'storage', 'demo'), 'a relative folder is taken from apps/api, as every path setting is');
   assert.equal(plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: '' }).dataDir, DATA, 'an empty DATA_DIR is no DATA_DIR');
+});
+
+test('hosted: a /data the server\'s user cannot write to is named in the log, and in the refusal when the folder beside the program cannot be written either', () => {
+  const passedOver = `/data cannot be written to by this server's user, so the data is kept in ${DATA} instead: give that user write access to /data to keep the data there`;
+  const refused = `/data cannot be written to by this server's user, and neither can ${DATA}, the folder used in its place: give that user write access to /data, or set DATA_DIR to a folder it can write to`;
+  // a disk or volume of the system's main user at /data, and a program folder the server's user may write to (or a
+  // data folder there already): the start goes on beside the program, and the log says why /data was not used
+  for (const p of [probes([HOME, '/data'], [API]), probes([HOME, '/data', DATA], [DATA])]) {
+    const beside = plan({ BIOPTIME_PROFILE: 'hosted' }, p);
+    assert.deepEqual([beside.refusal, beside.dataDir], [null, DATA]);
+    assert.ok(beside.notes.includes(passedOver), beside.notes.join('\n'));
+    assert.ok(startupLines(beside, { publicOrigin: 'http://localhost:3000', databasePath: path.join(DATA, 'bioptime.sqlite'), seeded: true, migrated: [], openWorkspaces: ['member', 'coach'], staffHelpers: false, staffAccounts: 4, secretsCreated: [], secretsFile: path.join(DATA, 'hosted-secrets.json') }).includes(`note: ${passedOver}`));
+  }
+  // as in the image, where the program folder belongs to the system's main user too: refused in one line naming /data,
+  // before anything is written
+  for (const env of [{ BIOPTIME_PROFILE: 'hosted' }, { BIOPTIME_PROFILE: 'hosted', BIOPTIME_MODE: 'development' }, { BIOPTIME_PROFILE: 'hosted', DATABASE_PATH: '/var/lib/bioptime.sqlite' }] as Env[]) {
+    const p = plan(env, probes([HOME, '/data'], []));
+    assert.equal(p.refusal, refused, JSON.stringify(env));
+    assert.deepEqual([p.profile, p.set, p.generate], [null, {}, []]);
+  }
+  // nothing changes where /data is not in the way: it is written to, it does not exist, or DATA_DIR names the folder
+  assert.ok(!plan({ BIOPTIME_PROFILE: 'hosted' }, probes([HOME, '/data'], ['/data'])).notes.some((n) => n.startsWith('/data')));
+  assert.ok(!plan({ BIOPTIME_PROFILE: 'hosted' }, probes([HOME], [API])).notes.some((n) => n.startsWith('/data')));
+  const own = path.resolve('/var/lib/bioptime');
+  assert.deepEqual([plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: own }, probes([HOME, '/data'], [])).refusal, plan({ BIOPTIME_PROFILE: 'hosted', DATA_DIR: own }, probes([HOME, '/data'], [])).dataDir], [null, own]);
+  // nor where the data folder holds nothing: every data path and every secret set by the operator
+  const everything = { BIOPTIME_PROFILE: 'hosted', DATABASE_PATH: '/srv/db/bioptime.sqlite', REPORTS_DIR: '/srv/reports', ASSETS_DIR: '/srv/assets', PRIVATE_FILES_DIR: '/srv/private', ...Object.fromEntries(SECRET_NAMES.map((name) => [name, `an operator secret for ${name}`])) };
+  const unused = plan(everything, probes([HOME, '/data'], []));
+  assert.deepEqual([unused.refusal, unused.generate], [null, []]);
+  assert.ok(!unused.notes.some((n) => n.startsWith('/data')));
 });
 
 test('a space pasted before or after DATA_DIR is not part of the folder (it cannot be seen in a host\'s settings)', () => {

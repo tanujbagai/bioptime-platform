@@ -3,10 +3,12 @@
    profile and goals steps, POST /me/consents for the consents step), drops keys a step does not know, and stores
    nothing when it refuses. Every value the phone app and the portal send is still accepted (the option lists below are
    copied from apps/mobile/src/flow/onboarding/quizSteps.ts and apps/dashboard/src/pages/client/Welcome.tsx). A date of
-   birth stored before these rules does not break the coach's pages. */
+   birth stored before these rules does not break the coach's pages, and never reaches the laboratory: a booking is
+   refused as it is without a date of birth. */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeApp, client, DEMO, DEMO_PASSWORDS, userId, type Client } from '../helpers.js';
+import { addDays } from '../../src/lib/time.js';
 
 let h: Awaited<ReturnType<typeof makeApp>>;
 before(async () => { h = await makeApp(); });
@@ -192,4 +194,34 @@ test('a date of birth stored before these rules does not break the coach\'s clie
   const again = (await coach.get(`/api/coach/clients/${memberId}`)).json as { member: { age: number | null }; profile: { profile: { age: number | null } } };
   assert.equal(typeof again.member.age, 'number', 'a real date gives an age again');
   assert.equal(again.member.age, again.profile.profile.age);
+});
+
+test('a date of birth stored before these rules is not sent to the laboratory: booking a blood test is refused as without one, and nothing is booked', async () => {
+  const memberId = userId(h.ctx, DEMO.member2); // Vikram: a package with a blood test left, lab consent, a mobile number
+  const m = client(h.app);
+  await m.login(DEMO.member2, DEMO_PASSWORDS.member);
+  let day = addDays(h.ctx.now(), 4).slice(0, 10);
+  while ([0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay())) day = addDays(`${day}T00:00:00Z`, 1).slice(0, 10);
+  const test = ((await m.get('/api/me/bloodwork/tests')).json.items as Array<{ id: string; name: string }>).find((t) => t.name.startsWith('Lipid'))!;
+  const slot = ((await m.get(`/api/me/bloodwork/slots?date=${day}&pincode=560034`)).json.slots as Array<{ startAt: string; labId: string }>)[0]!;
+  const booking = { testId: test.id, slotAt: slot.startAt, labId: slot.labId, pincode: '560034', address: '12 Demo Street', city: 'Bengaluru', state: 'Karnataka' };
+  const bookings = () => h.db.get<{ n: number }>('SELECT COUNT(*) n FROM bloodwork_bookings WHERE member_id = ?', [memberId])!.n;
+  const reserved = async () => ((await m.get('/api/me/entitlements')).json.bloodwork as { reserved: number }).reserved;
+  const before = { bookings: bookings(), reserved: await reserved() };
+  const keep = h.db.get<{ date_of_birth: string | null }>('SELECT date_of_birth FROM member_profiles WHERE user_id = ?', [memberId])!.date_of_birth;
+  assert.ok(keep, 'the seed gives Vikram a date of birth');
+  try {
+    for (const bad of ['not-a-date', '2026-02-30', '1990-1-5', '1990-13-01T00:00:00Z']) {
+      h.db.run('UPDATE member_profiles SET date_of_birth = ? WHERE user_id = ?', [bad, memberId]);
+      const r = await m.post('/api/me/bloodwork/bookings', { ...booking, idempotencyKey: `stored-dob-${bad}` });
+      assert.deepEqual([r.status, (r.json.error?.details as { code?: string } | undefined)?.code], [409, 'PROFILE_INCOMPLETE'], `${JSON.stringify(bad)} stored: ${r.text.slice(0, 300)}`);
+      assert.deepEqual({ bookings: bookings(), reserved: await reserved() }, before, `${JSON.stringify(bad)} stored: nothing was booked or reserved`);
+    }
+  } finally { h.db.run('UPDATE member_profiles SET date_of_birth = ? WHERE user_id = ?', [keep, memberId]); }
+  // with a real date the same booking goes through, and the laboratory gets the date and an age
+  const ok = await m.post('/api/me/bloodwork/bookings', { ...booking, idempotencyKey: 'stored-dob-real' });
+  assert.equal(ok.status, 201, ok.text.slice(0, 300));
+  const patient = JSON.parse(h.db.get<{ patient: string }>('SELECT patient FROM bloodwork_bookings WHERE id = ?', [(ok.json as { id: string }).id])!.patient) as { dateOfBirth: string; age: number };
+  assert.equal(patient.dateOfBirth, keep);
+  assert.equal(typeof patient.age, 'number');
 });

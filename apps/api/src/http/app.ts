@@ -87,7 +87,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // the host's health check (GET or HEAD of exactly /api/health) is never counted: behind a proxy it shares an address
   // with every visitor, and a host that got 429 from it would restart a healthy server
   const isHealthCheck = (req: { method: string; url: string }) => (req.method === 'GET' || req.method === 'HEAD') && req.url.split('?')[0] === '/api/health';
-  await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) || isHealthCheck(req) });
+  // a refusal says how long to wait, from the limiter's own count, as Retry-After does in seconds: on a route limited
+  // per ten minutes that can be up to ten minutes
+  await app.register(rateLimit, {
+    global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) || isHealthCheck(req),
+    errorResponseBuilder: (_req, limit) => new AppError('RATE_LIMITED', limit.statusCode, `Too many requests. Try again in ${waitWords(limit.ttl)}.`),
+  });
 
   const csp = readCsp(config.websiteDir);
   const portalPolicy = portalCsp(csp);
@@ -325,6 +330,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 
 /** Removes sign-in tokens from a URL before it is logged. */
 export function redactTokens(url: string): string { return url.replace(/([?&](?:token|code|key|id_token|pendingToken)=)[^&#]*/gi, '$1[redacted]'); }
+
+/** A rate limit's wait in words, in whole minutes rounded up from the seconds that Retry-After gives: "a minute",
+ *  "10 minutes". */
+function waitWords(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(Math.ceil(ms / 1000) / 60));
+  return minutes === 1 ? 'a minute' : `${minutes} minutes`;
+}
 
 /** A source map (.map), checked on the decoded path so a percent-encoded spelling is caught too. */
 function isSourceMap(p: string): boolean {

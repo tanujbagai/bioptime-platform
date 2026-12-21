@@ -19,8 +19,8 @@ platform/
   tools/            End-to-end checks in headless Chrome (e2e_dashboard.py, e2e_website.py, e2e_habits.py, e2e_modules.py,
                     e2e_growth.py), the portal motion check (check_portal_motion.py), visual baselines (visual_baseline.py)
                     and the app smoke scripts
-  docs/             DECISIONS.md (the policies the code applies), openapi.json, PRODUCTION_READINESS.md, HOSTING.md (the
-                    hosted demo), DESKTOP.md (the desktop app), DOWNLOADS.md (installing the apps)
+  docs/             openapi.json, PRODUCTION_READINESS.md, HOSTING.md (the hosted demo), DESKTOP.md (the desktop app),
+                    DOWNLOADS.md (installing the apps)
   .github/          The workflows (.github/CI.md): checks, the Android and desktop builds, releases, the secret scan
   Dockerfile, render.yaml   The hosted demo's image and its Render Blueprint (docs/HOSTING.md)
   .env.example      Every setting, with placeholders; copy to .env for anything other than the demo defaults
@@ -115,7 +115,7 @@ Admin and owner use TOTP. In demo mode the secret is the fixed synthetic value i
 returns the current code. Both exist only when `BIOPTIME_MODE=demo`. Two-factor authentication is mandatory for
 administrators and owners: an account without an authenticator gets `MFA_ENROLMENT_REQUIRED` and enrols before anything
 else. Real owner accounts are made with `npm run create-owner -w @bioptime/api -- --email <email> --name "<name>"`, which
-takes no password (the owner sets it from a single-use link); see `docs/DECISIONS.md`.
+takes no password (the owner sets it from a single-use link); see `create-owner` in `apps/api/src/cli.ts`.
 
 **On a hosted demo** (`docs/HOSTING.md`) the member and coach accounts keep the passwords above, but the administrator
 and owner passwords above do not work: a hosted start replaces them, so that nobody signs in with a published one.
@@ -149,8 +149,8 @@ server and answers exactly as `/api/auth/login` (cookie for the web, token for t
 way in (new administrators, role changes, 2FA resets, staff and preview-account passwords, closing the preview
 accounts) answer `403 OPEN_PREVIEW_RESTRICTED`; everything else works. Any other mode with `OPEN_PREVIEW=1` refuses to
 start. To turn sign-in back on, unset `OPEN_PREVIEW` and restart: the route disappears (404) and the sessions the preview
-opened are signed out at that start. The audit of every admin route and the full list are in `docs/DECISIONS.md`
-("Open preview").
+opened are signed out at that start. The full list, with the message each refusal gives, is `OPEN_PREVIEW_RESTRICTED`
+in `apps/api/src/auth/openPreview.ts`.
 
 ### Environment
 
@@ -222,7 +222,8 @@ Coach and member conversations, plans, bookings and reports are core and never s
 | Growth (`growth`) | `0031_growth_referrals_flags.sql` (the switch), `0033_growth.sql` | none: visitors without an account use the website's `/discovery-call`, `/package-finder`, `/calculators`, `/corporate` and `/webinars` pages and the footer newsletter block | `/coach/discovery-calls` (name, goals and times of the calls assigned to the coach, never the email or phone); `/admin/growth/discovery-calls` (with an Offered times tab) and `/:id`, `/admin/growth/corporate` and `/:id`, `/admin/growth/newsletter`, an Overview card (`growth.manage`) |
 | Referrals (`referrals`) | `0031_growth_referrals_flags.sql` (the switch), `0034_referrals.sql` | `/client/refer` · `refer.tsx` (Me › Refer a friend); a referral code on registration (the website's `/register?ref=CODE`, the app's register screen) | `/admin/referrals` (`members.manage`) |
 
-What each module may show to whom, and why, is in `docs/DECISIONS.md` (Modules).
+Each module's descriptor (`apps/api/src/modules/<key>.ts`) describes what the module holds; each of its routes declares,
+through `def()` (`apps/api/src/http/route.ts`), the role, the permission and the switch it needs.
 
 ### Phone sign-in
 

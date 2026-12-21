@@ -7,6 +7,11 @@ import { JobRunner, jobDefinitions } from './jobs.js';
 import { systemCtx } from './context.js';
 import { syncCatalogue } from './domain/bloodwork.js';
 
+/** How long a stop lets the requests under way finish before it closes every connection (see stop() in main()). A
+ *  little longer than the 1.5 s of apps/desktop/bootstrap.mjs, which in the desktop app closes them first and says so
+ *  in the app's log. */
+const STOP_GRACE_MS = 1_750;
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const db = new Db(config.databasePath);
@@ -28,7 +33,23 @@ async function main(): Promise<void> {
   log(`website ${config.PUBLIC_ORIGIN}/  dashboard ${config.PUBLIC_ORIGIN}/dashboard  api ${config.PUBLIC_ORIGIN}/api/health  openapi ${config.PUBLIC_ORIGIN}/api/openapi.json`);
   if (adopted) log(`stand-in laboratory: ${adopted} existing orders taken over`);
   if (config.isDemo) log('DEMO MODE: synthetic data, simulated payments, stand-in laboratory, notification outbox. Nothing here is real.');
-  const stop = async () => { jobs.stop(); await app.close(); db.close(); process.exit(0); };
+  // A stop (SIGTERM or SIGINT from a host or a person; the desktop app asks through apps/desktop/bootstrap.mjs) ends
+  // the process within about two seconds. A request under way gets STOP_GRACE_MS to finish; then every connection
+  // still open is closed, including the ones a browser or a host's proxy opened ahead of time and never used: Node
+  // counts those as active, so app.close() would wait for them for ever, and the host would kill the process before
+  // the database is closed. (Fastify's forceCloseConnections would close them at once, requests under way included.)
+  // A second signal during the stop changes nothing. Before this point a hosted start stops in its own way
+  // (api/hosted.ts).
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    jobs.stop();
+    setTimeout(() => app.server.closeAllConnections(), STOP_GRACE_MS).unref();
+    await app.close();
+    db.close();
+    process.exit(0);
+  };
   process.on('SIGINT', () => { void stop(); });
   process.on('SIGTERM', () => { void stop(); });
 }

@@ -148,6 +148,16 @@ export function planEnvironment(env: Readonly<Record<string, string | undefined>
   const published = generate.filter((name) => given(name) !== undefined);
   if (published.length) notes.push(`${published.join(', ')}: the value set is published in the repository and is replaced by a generated one`);
 
+  // a /data this server's user cannot write to (a host's disk or volume that belongs to the system's main user) is
+  // passed over for the folder beside the program. Whenever that folder is used, the log says so, and when it cannot be
+  // written either, the start is refused naming /data, the folder the operator gave the server
+  const usesDataDir = generate.length > 0 || ['DATABASE_PATH', 'REPORTS_DIR', 'ASSETS_DIR', 'PRIVATE_FILES_DIR'].some((name) => name in set);
+  if (dataDirGiven === undefined && dataDir !== '/data' && probes.isDir('/data') && usesDataDir) {
+    const writable = probes.isWritableDir(dataDir) || (!probes.isDir(dataDir) && probes.isWritableDir(path.dirname(dataDir)));
+    if (!writable) return nothing(`/data cannot be written to by this server's user, and neither can ${dataDir}, the folder used in its place: give that user write access to /data, or set DATA_DIR to a folder it can write to`);
+    notes.push(`/data cannot be written to by this server's user, so the data is kept in ${dataDir} instead: give that user write access to /data to keep the data there`);
+  }
+
   const gate = given('PREVIEW_GATE_PASSWORD') !== undefined;
   let adminPassword: string | null = null;
   if (!demo) {

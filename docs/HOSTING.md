@@ -89,8 +89,8 @@ These are the limits of Render's free plan (checked 19 December 2026):
 - **Paying.** A paid instance (about 7 US dollars a month) stops the sleeping only. It does not keep the data: the disk
   is still wiped at every restart and deploy. Keeping the data needs a persistent disk as well (about 0.25 US dollars
   per GB a month, paid plans only), mounted at `/data`. A disk also rules out deploys without a short pause. Whether
-  the demo can write to a Render disk was not checked here; if it cannot, its log says "could not be saved" (see
-  "Settings the demo refuses").
+  the demo can write to a Render disk was not checked here; if it cannot, its log says "/data cannot be written to by
+  this server's user" (see "Settings the demo refuses").
 - **Email.** Free services cannot send email. That changes nothing today: the demo sends no email.
 
 ## How long a start takes
@@ -186,8 +186,9 @@ page. The refusals you may meet:
   the list, or set a preview password.
 - `DEMO_STAFF_HELPERS=1 hands an administrator's reset link and authenticator code to anyone`: set it to 0 or delete
   it, or set a preview password.
-- `... cannot be written to ...` or `... could not be saved in ...`: the folder the demo keeps its data in belongs to
-  another user. On Railway, see the note there.
+- `/data cannot be written to by this server's user ...`, or another line with `cannot be written to` or `could not be
+  saved in`: the folder the demo keeps its data in belongs to another user (on a host, usually the disk or volume
+  mounted at `/data`). On Railway, see the note there.
 
 ## Good to know
 
@@ -235,7 +236,7 @@ sleep may fail.
    `RAILWAY_RUN_UID` with the value `0`. The demo runs as an ordinary user, while Railway's volumes are said to belong
    to the system's main user; this setting runs the demo as the main user so that it can write to the volume. (Both
    are from memory and were not checked. Tested here with a folder of the main user in place of the volume: the demo
-   refused to start, its log saying the generated secrets "could not be saved" with "EACCES"; run as the main user, it
+   refused to start, its log saying "/data cannot be written to by this server's user"; run as the main user, it
    started and kept its data.)
 4. Open Settings, then Networking, and press Generate Domain. The demo reads this address by itself.
 5. Add a volume to the service with the mount path `/data`.

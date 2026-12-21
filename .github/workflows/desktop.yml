@@ -504,7 +504,8 @@ jobs:
             image="$1"
             want="$2"
             if [ "$want" = x86_64 ] && ! arch -x86_64 /usr/bin/true > /dev/null 2>&1; then
-              sudo -n softwareupdate --install-rosetta --agree-to-license > "$RUNNER_TEMP/rosetta.log" 2>&1 || true
+              # only softwareupdate runs as root; its log is the runner's own file
+              { sudo -n softwareupdate --install-rosetta --agree-to-license; } > "$RUNNER_TEMP/rosetta.log" 2>&1 || true
               if ! arch -x86_64 /usr/bin/true > /dev/null 2>&1; then
                 echo "::warning::Rosetta is not available on this runner: $image was built and checked, but not started"
                 return 0
@@ -515,7 +516,7 @@ jobs:
             rm -rf "$copy"
             mkdir -p "$mount" "$copy"
             attached=no
-            for attempt in 1 2 3; do
+            for _ in 1 2 3; do
               if hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$mount" "$image" > /dev/null; then attached=yes; break; fi
               sleep 10
             done
@@ -534,7 +535,9 @@ jobs:
             open -n "$app" || fail "open -n refused to start the app from $image"
             ready=no
             while [ $(( $(date +%s) - started )) -lt 120 ]; do
-              if curl -fsS --max-time 5 "$base/api/health" 2> /dev/null | grep -q '"ok":true'; then ready=yes; break; fi
+              # the answer first, then the match: grep -q at the end of a pipe can cut curl off, and pipefail fails
+              health=$(curl -fsS --max-time 5 "$base/api/health" 2> /dev/null || true)
+              if grep -q '"ok":true' <<< "$health"; then ready=yes; break; fi
               sleep 2
             done
             [ "$ready" = yes ] || fail "$base/api/health did not answer within two minutes ($image)"

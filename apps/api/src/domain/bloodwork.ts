@@ -120,7 +120,10 @@ export async function book(ctx: Ctx, vendor: LabVendor, input: { memberId: strin
   if (member.state !== 'active' && member.state !== 'onboarding') throw errors.forbidden('This account cannot book tests', 'ACCOUNT_STATE');
   const consents = latestConsents(ctx, input.memberId);
   if (!consents.lab_consent?.granted) throw errors.state('Consent to share your details with the laboratory is needed before booking. You can give it under Privacy and sharing in your profile.', { code: 'LAB_CONSENT_REQUIRED' });
-  if (!member.gender || !member.date_of_birth) throw errors.state('The laboratory needs your gender and date of birth; add them in your profile first.', { code: 'PROFILE_INCOMPLETE' });
+  // a date of birth stored before the profile's rules, from which ageFromDob (api/lib/time.ts) gives no age, counts as
+  // missing: the laboratory would get a date that is not one and no age
+  const age = member.date_of_birth ? ageFromDob(member.date_of_birth, ctx.now()) : null;
+  if (!member.gender || !member.date_of_birth || age === null) throw errors.state('The laboratory needs your gender and date of birth; add them in your profile first.', { code: 'PROFILE_INCOMPLETE' });
   const mobile = (member.phone ?? '').replace(/\D/g, '').replace(/^91(\d{10})$/, '$1');
   if (!/^\d{10}$/.test(mobile)) throw errors.state('The laboratory needs a 10-digit Indian mobile number on your profile.', { code: 'MOBILE_REQUIRED' });
   const test = ctx.db.get<{ id: string; vendor_test_id: string; kind: string; name: string; price_paise: number | null; turnaround: string; hidden: number }>('SELECT * FROM bloodwork_tests WHERE id = ? AND active = 1', [input.testId]);
@@ -140,7 +143,7 @@ export async function book(ctx: Ctx, vendor: LabVendor, input: { memberId: strin
       if (!input.overrideEntitlement) throw errors.state('Your package has no blood test left. Tests are booked against the blood tests a package includes; a test is not sold on its own yet.', { code: 'NO_ENTITLEMENT', priceInr: (test.price_paise ?? 0) / 100 });
     }
     const now = ctx.now();
-    const patient = { name: member.name, email: member.email, mobile, gender: member.gender, dateOfBirth: member.date_of_birth, age: ageFromDob(member.date_of_birth!, now) };
+    const patient = { name: member.name, email: member.email, mobile, gender: member.gender, dateOfBirth: member.date_of_birth, age };
     ctx.db.insert('bloodwork_bookings', { id, reference, member_id: input.memberId, programme_id: programme?.id ?? null, test_id: test.id, status: 'confirmed', slot_at: input.slotAt, lab_id: input.labId ?? null, vendor: 'labstack', vendor_pending: 1, patient: j.in(patient), pincode: input.pincode, address: input.address, city: input.city, state: input.state, flag: 'waiting for the lab', entitlement_id: entitlementId, entitlement_tx_id: txId, idempotency_key: input.idempotencyKey ? `${input.memberId}:${input.idempotencyKey}` : null, created_at: now, updated_at: now });
     ctx.db.insert('booking_events', { id: ids.bookingEvent(), booking_id: id, at: now, from_status: null, to_status: 'confirmed', vendor_status: null, source: 'member', actor_id: ctx.actor?.id ?? null, note: 'Booking received; placing the order with the laboratory' });
     emit(ctx, 'BookingCreated', { type: 'booking', id }, { memberId: input.memberId, reference });

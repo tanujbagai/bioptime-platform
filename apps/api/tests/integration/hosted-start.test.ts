@@ -329,6 +329,29 @@ const launchHosted = (dir: string, port: number) => launch(['--import', 'tsx', '
 const leftovers = (dir: string) => fs.readdirSync(dir).filter((f) => /\.(seeding|preparing)/.test(f));
 const ONE_LINE = (output: string) => output.split('\n').filter((l) => l.startsWith('[bioptime-start] '));
 
+/** Resolves once a process held with SIGSTOP has really stopped. kill() returns as soon as the signal is sent, while
+ *  a thread of the process can still be running, and the thread that seeds goes on writing the database's journal
+ *  files for that moment. On Linux this waits until every thread of the process is in state T; elsewhere until the
+ *  data folder has stayed the same for half a second. */
+async function untilStopped(pid: number, dir: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+  if (process.platform === 'linux') {
+    // the state is the field after the thread's name, which is in parentheses; a thread that has ended changes nothing
+    const state = (task: string) => { try { return fs.readFileSync(`/proc/${pid}/task/${task}/stat`, 'utf8').replace(/^.*\) /s, '')[0]; } catch { return 'T'; } };
+    while (!fs.readdirSync(`/proc/${pid}/task`).every((task) => state(task) === 'T')) { assert.ok(Date.now() < deadline, 'the first start did not stop'); await pause(); }
+    return;
+  }
+  let seen = fs.readdirSync(dir).sort().join('\n');
+  let since = Date.now();
+  while (Date.now() - since < 500) {
+    assert.ok(Date.now() < deadline, 'the data folder of the first start kept changing');
+    await pause();
+    const now = fs.readdirSync(dir).sort().join('\n');
+    if (now !== seen) { seen = now; since = Date.now(); }
+  }
+}
+
 test('two starts on one data folder: while the first prepares the data the second refuses in one line and touches nothing; the first then serves all of it', { ...LIMIT, skip: process.platform === 'win32' && 'the first start is held with SIGSTOP' }, async () => {
   assert.ok(seededUsers, 'the first start ran');
   const dir = path.join(root, 'two starts');
@@ -339,6 +362,7 @@ test('two starts on one data folder: while the first prepares the data the secon
   // the first start, held in the middle of its preparation, as a slow host holds it
   a.signal('SIGSTOP');
   try {
+    await untilStopped(a.pid, dir);
     const before = fs.readdirSync(dir).sort();
     const b = launchHosted(dir, await freePort());
     assert.equal(await exitWithin(b, 90_000), 1, b.output());

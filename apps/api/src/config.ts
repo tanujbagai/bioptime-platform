@@ -25,6 +25,11 @@ function loadDotEnv(file: string): Record<string, string> {
   return out;
 }
 
+/** Folder settings whose empty value would resolve to apps/api itself, and serve it as the website, the portal or the
+ *  exercise media: an empty value, or one of spaces only, counts as not set, wherever it is given
+ *  (api/hosted/environment.ts removes the same ones under a profile). */
+const FOLDERS_NEVER_EMPTY = ['WEBSITE_DIR', 'DASHBOARD_DIR', 'EXERCISE_MEDIA_DIR'];
+
 const schema = z.object({
   BIOPTIME_MODE: z.enum(['demo', 'development', 'production']).default('demo'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -164,7 +169,8 @@ export type Config = z.infer<typeof schema> & {
 
 export function loadConfig(overrides: Partial<Record<keyof z.infer<typeof schema>, string>> = {}): Config {
   const fromFile = { ...loadDotEnv(path.join(PLATFORM_ROOT, '.env')), ...loadDotEnv(path.join(API_ROOT, '.env')) };
-  const merged: Record<string, string | undefined> = { ...fromFile, ...process.env, ...overrides };
+  const withoutEmptyFolders = (vars: Record<string, string | undefined>) => Object.fromEntries(Object.entries(vars).filter(([name, value]) => !(FOLDERS_NEVER_EMPTY.includes(name) && typeof value === 'string' && !value.trim())));
+  const merged: Record<string, string | undefined> = { ...withoutEmptyFolders(fromFile), ...withoutEmptyFolders(process.env), ...withoutEmptyFolders(overrides) };
   const parsed = schema.safeParse(merged);
   if (!parsed.success) {
     throw new Error('Invalid configuration: ' + parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
