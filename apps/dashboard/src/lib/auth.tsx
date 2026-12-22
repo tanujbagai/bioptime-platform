@@ -1,8 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { api, ApiRequestError, sessionUserId, setAfterRefusal, setBeforeRequest, setMfaEnrolmentHandler, setUnauthorisedHandler } from './api';
+import { api, ApiRequestError, sessionHolder, sessionUserId, setAfterRefusal, setBeforeRequest, setMfaEnrolmentHandler, setUnauthorisedHandler } from './api';
 import { workspaceOf, type Workspace } from './nav';
 import { PREVIEW_WORKSPACE, PREVIEW_WORKSPACES, previewOpens, previewWorkspacesFrom, type PreviewWorkspace } from './openPreview';
+import { ownAccountAgain, ownMemberAccount } from './ownAccount';
 import { AlertIcon, Button } from '../ui';
 
 export type Role = 'member' | 'coach' | 'admin' | 'owner';
@@ -15,6 +16,10 @@ type Auth = {
   user: User | null; permissions: string[]; loading: boolean; sessionExpired: boolean;
   /** An admin route refused this session because the account has no two-factor authentication yet (403 MFA_ENROLMENT_REQUIRED). */
   mfaEnrolmentRequired: boolean;
+  /** Open preview: the member account of the visitor's own that this tab (or, before this page loaded, this browser)
+      held has ended or was replaced (lib/ownAccount.ts); the member workspace then leads to its own form, never to the
+      shared sample account in its place. */
+  ownEnded: boolean;
   refresh: () => Promise<void>; signOut: () => Promise<void>; setSession: (u: User | null, permissions?: string[]) => void;
   isPrivileged: boolean; isCoach: boolean; isMember: boolean; can: (permission: string) => boolean;
   /** Open preview: sign-in is switched off for now on this server (GET /public/config openPreview; demo mode only). */
@@ -26,7 +31,7 @@ type Auth = {
   openWorkspace: (ws: Workspace, kind?: OpenKind) => Promise<User>;
 };
 
-const Ctx = createContext<Auth>({ user: null, permissions: [], loading: true, sessionExpired: false, mfaEnrolmentRequired: false, refresh: async () => {}, signOut: async () => {}, setSession: () => {}, isPrivileged: false, isCoach: false, isMember: false, can: () => false, openPreview: false, previewOpens: () => false, openWorkspace: async () => { throw new Error('No session provider'); } });
+const Ctx = createContext<Auth>({ user: null, permissions: [], loading: true, sessionExpired: false, mfaEnrolmentRequired: false, ownEnded: false, refresh: async () => {}, signOut: async () => {}, setSession: () => {}, isPrivileged: false, isCoach: false, isMember: false, can: () => false, openPreview: false, previewOpens: () => false, openWorkspace: async () => { throw new Error('No session provider'); } });
 
 /* Open preview (the owner's decision of 30 October 2026: no sign-in anywhere in the demo for now). The server turns it on
    only in demo mode with OPEN_PREVIEW=1 and then says openPreview: true in GET /public/config; otherwise the flag is
@@ -84,9 +89,14 @@ function openPreviewSession(ws: Workspace, kind: OpenKind): Promise<Opened> {
    the session, the tab in use opens its own workspace's account again before the request goes; a tab in the background
    holds its requests until the person comes back to it (then it does the same), so two tabs never take the session from
    each other by themselves. If that reopening fails, the tab says so and offers "Open … here"; nothing is sent as the
-   other account. Only while the server says openPreview; the note is never written otherwise. */
+   other account. Only while the server says openPreview; the note is never written otherwise.
+   A member account of the visitor's own (one made on the website; lib/ownAccount.ts) is different: nothing but its
+   password opens it again. So a tab never takes the session back by itself from such an account (it waits, paused, and
+   the person may open its workspace here), and a tab that held such an account and lost it, to another tab or because
+   its session ended, is signed out and sent to the form for that account, never to the shared sample account. The
+   note says whether the session it names is such an account, so a page loaded later knows it too. */
 const SESSION_MARK_KEY = 'bp.previewSession';
-type SessionMark = { uid: string | null; ws: Workspace | null; at: number };
+type SessionMark = { uid: string | null; ws: Workspace | null; at: number; own?: boolean };
 function readMark(): SessionMark | undefined {
   try {
     const m = JSON.parse(window.localStorage.getItem(SESSION_MARK_KEY) || 'null') as SessionMark | null;
@@ -94,7 +104,7 @@ function readMark(): SessionMark | undefined {
   } catch { return undefined; }
 }
 function writeMark(u: User | null): void {
-  try { window.localStorage.setItem(SESSION_MARK_KEY, JSON.stringify({ uid: u?.id ?? null, ws: u ? ROLE_WORKSPACE[u.role] ?? null : null, at: Date.now() })); } catch { /* storage blocked: the server is asked instead */ }
+  try { window.localStorage.setItem(SESSION_MARK_KEY, JSON.stringify({ uid: u?.id ?? null, ws: u ? ROLE_WORKSPACE[u.role] ?? null : null, own: ownMemberAccount(u), at: Date.now() })); } catch { /* storage blocked: the server is asked instead */ }
 }
 /** Calls that never wait: the openings and sign-in/out themselves, and the server's settings. */
 const UNGATED = ['/auth/open-preview', '/auth/logout', '/auth/login', '/auth/mfa/', '/public/config'];
@@ -109,6 +119,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [mfaEnrolmentRequired, setMfaEnrolmentRequired] = useState(false);
+  const [ownEnded, setOwnEnded] = useState(false);
   const [openPreview, setOpenPreview] = useState(false);
   const [previewWorkspaces, setPreviewWorkspaces] = useState<readonly PreviewWorkspace[]>(PREVIEW_WORKSPACES);
   const [configChecked, setConfigChecked] = useState(false);
@@ -131,12 +142,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       userRef.current = r.user; serverUser.current = r.user;
       if (openPreviewRef.current) writeMark(r.user);
     }
-    catch { setUser(null); setPermissions([]); }
+    catch {
+      // no session: a member account of the visitor's own that this tab held, or that the browser held when this page
+      // loaded (the note), has ended, and the member workspace leads to its form (RequireRole)
+      if (ownMemberAccount(userRef.current) || readMark()?.own === true) setOwnEnded(true);
+      setUser(null); setPermissions([]);
+    }
     finally { setLoading(false); }
   }, []);
   useEffect(() => {
     // a 401 after a working session means it ended (expiry, sign-out elsewhere, suspension): the sign-in page says so
-    setUnauthorisedHandler(() => { if (had.current) setSessionExpired(true); had.current = false; setUser(null); setPermissions([]); });
+    setUnauthorisedHandler(() => { if (had.current) setSessionExpired(true); if (had.current && ownMemberAccount(userRef.current)) setOwnEnded(true); had.current = false; setUser(null); setPermissions([]); });
     // an administrator or owner without two-factor authentication: every route but sign-out refuses the session (GET
     // /auth/me included, so this can happen on the first load), so sign out and send them to the admin sign-in, which
     // explains it; several refused calls arrive at once and the first one ends the session
@@ -172,10 +188,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const here = workspaceOf(window.location.pathname);
     if (openPreviewRef.current && (!here || opensRef(here))) { writeMark(null); clearAttempts(); window.location.assign('/'); return new Promise<void>(() => {}); }
     if (openPreviewRef.current) writeMark(null);
-    had.current = false; setSessionExpired(false); setMfaEnrolmentRequired(false); setUser(null); setPermissions([]);
+    had.current = false; setSessionExpired(false); setMfaEnrolmentRequired(false); setOwnEnded(false); setUser(null); setPermissions([]);
   }, [opensRef]);
   const setSession = useCallback((u: User | null, p: string[] = []) => {
-    setUser(u); setPermissions(p); had.current = !!u; setSessionExpired(false); if (u) { mfaRefused.current = false; setMfaEnrolmentRequired(false); }
+    setUser(u); setPermissions(p); had.current = !!u; setSessionExpired(false); if (u) { mfaRefused.current = false; setMfaEnrolmentRequired(false); setOwnEnded(false); }
     userRef.current = u;
     if (u && openPreviewRef.current) writeMark(u);
   }, []);
@@ -188,15 +204,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pausedRef = useRef(false);
   /** opens this tab's workspace again; on failure the tab is paused with the reason (the bar below) and the error goes on */
   const takeBack = useCallback(async (ws: Workspace, kind: OpenKind) => {
-    if (!opensRef(ws)) {
-      // a workspace the preview does not open was signed in with a password: another tab's account replaced that session
-      // in this browser and nothing can open it again from here, so this tab is signed out (its sign-in page says so)
-      // and the request is not sent as the other account
-      const ended = new ApiRequestError(401, 'SESSION_REPLACED', `Another tab of this browser opened a different workspace, which signed this tab out of the ${WORKSPACE_TITLE[ws]}. Sign in again to continue.`);
+    const mine = userRef.current;
+    if (!opensRef(ws) || ownMemberAccount(mine)) {
+      // a workspace the preview does not open was signed in with a password, and so was a member account of the
+      // visitor's own: another tab's account replaced that session in this browser and nothing can open it again from
+      // here, so this tab is signed out (its sign-in page says so; an own account's is its own form) and the request is
+      // not sent as the other account
+      const ended = ownMemberAccount(mine)
+        ? new ApiRequestError(401, 'SESSION_REPLACED', 'Another tab of this browser opened another account, which signed this tab out of your own account. Sign in again to continue.')
+        : new ApiRequestError(401, 'SESSION_REPLACED', `Another tab of this browser opened a different workspace, which signed this tab out of the ${WORKSPACE_TITLE[ws]}. Sign in again to continue.`);
+      if (ownMemberAccount(mine)) setOwnEnded(true);
       had.current = false; userRef.current = null;
       setSessionExpired(true); setUser(null); setPermissions([]);
       const held = waiting.current; waiting.current = []; held.forEach((x) => x.drop(ended)); // never sent
       throw ended;
+    }
+    // the session another tab (or a page of the website) holds is a member account of the visitor's own: nothing could
+    // open it again, so it is not replaced by itself; this tab waits, paused, until the person chooses to open its
+    // workspace here (a tap), which signs that account out of this browser
+    if (kind !== 'tap' && ownMemberAccount(await sessionHolder())) {
+      pausedRef.current = true;
+      setPaused({ ws, reason: `Another tab of this browser is signed in to an account made on this website, and this tab does not replace it by itself. Opening the ${WORKSPACE_TITLE[ws]} here signs that account out of this browser.` });
+      throw new ApiRequestError(409, 'OPEN_PREVIEW_HELD', 'Not sent: another tab of this browser is signed in to an account made on this website.');
     }
     try {
       await openWorkspace(ws, kind);
@@ -302,17 +331,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const ready = !loading && configChecked;
   const value = useMemo<Auth>(() => ({
-    user, permissions, loading: !ready, sessionExpired, mfaEnrolmentRequired, refresh, signOut, setSession,
+    user, permissions, loading: !ready, sessionExpired, mfaEnrolmentRequired, ownEnded, refresh, signOut, setSession,
     isPrivileged: user?.role === 'admin' || user?.role === 'owner', isCoach: user?.role === 'coach', isMember: user?.role === 'member',
     can: (p) => user?.role === 'owner' || permissions.includes(p),
     openPreview, previewOpens: (ws: Workspace) => previewOpens(openPreview, previewWorkspaces, ws), openWorkspace,
-  }), [user, permissions, ready, sessionExpired, mfaEnrolmentRequired, refresh, signOut, setSession, openPreview, previewWorkspaces, openWorkspace]);
+  }), [user, permissions, ready, sessionExpired, mfaEnrolmentRequired, ownEnded, refresh, signOut, setSession, openPreview, previewWorkspaces, openWorkspace]);
+  // the paused bar's title is the tab's main heading while it shows: the page under it may show only the request that
+  // was not sent (its own heading with it gone), and nothing else on the tab matters until the person chooses
   return <Ctx.Provider value={value}>
     {children}
     {paused && <div data-open-preview="paused" style={{ position: 'fixed', left: '50%', bottom: 20, transform: 'translateX(-50%)', width: 'min(720px, calc(100% - 32px))', zIndex: 'var(--bp-z-toast)', background: 'var(--bp-color-surface-raised)', borderRadius: 'var(--bp-radius-md)', boxShadow: 'var(--bp-shadow-raised)' }}>
       <div className="bp-alert bp-alert-warning" role="alert">
         <AlertIcon kind="warning" />
-        <div><b>This tab is paused</b>{paused.reason}<div className="bp-alert-actions"><Button variant="primary" size="sm" onClick={() => openHere(paused.ws)}>Open the {WORKSPACE_TITLE[paused.ws]} here</Button></div></div>
+        <div><b role="heading" aria-level={1}>This tab is paused</b>{paused.reason}<div className="bp-alert-actions"><Button variant="primary" size="sm" onClick={() => openHere(paused.ws)}>Open the {WORKSPACE_TITLE[paused.ws]} here</Button></div></div>
       </div>
     </div>}
   </Ctx.Provider>;
@@ -324,12 +355,16 @@ export const ROLE_HOME: Record<Role, string> = { member: '/client', coach: '/coa
 export const WORKSPACE_LOGIN: Record<Workspace, string> = { client: '/login/client', coach: '/login/coach', admin: '/login/admin' };
 
 /** Route guard for a workspace: no session → that workspace's sign-in page; the wrong role → a clear refusal, never a silent redirect.
-    Open preview: no session, or another workspace's account → the workspace's preview account is opened in place. */
+    Open preview: no session, or another workspace's account → the workspace's preview account is opened in place; but
+    where the member account of the visitor's own ended (ownEnded) → the form for that account, never the shared one. */
 export function RequireRole({ roles, children }: { roles: Role[]; children: React.ReactNode }) {
-  const { user, loading, sessionExpired, mfaEnrolmentRequired, openPreview, previewOpens: opens } = useAuth();
+  const { user, loading, sessionExpired, mfaEnrolmentRequired, ownEnded, openPreview, previewOpens: opens } = useAuth();
   const loc = useLocation();
   const ws = workspaceOf(loc.pathname) ?? 'client';
   if (loading) return <div className="content"><p className="muted">Checking your session…</p></div>;
+  // a member account of the visitor's own that ended, or that another tab's account replaced: its own form, saying the
+  // session ended, then back here; never the shared sample account in its place, behind the visitor's back
+  if (opens(ws) && !user && ownEnded && ws === 'client') return <Navigate to={ownAccountAgain(loc.pathname + loc.search)} replace />;
   // only a workspace the open preview opens (a server may open some only): the others guard as without the preview,
   // except that another workspace's preview account (the browser holds one session for every tab) leads to this
   // workspace's sign-in form rather than to a refusal

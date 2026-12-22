@@ -1,0 +1,80 @@
+# How electron-builder 26.18.0 packages the desktop app. Every key here was accepted by that version; what was
+# built and started on this project's own machines, and what only a Windows or macOS runner can show, is written
+# down in docs/DESKTOP.md.
+#
+# The app's identity. Chosen once: the product name also names the folder that holds a person's demo data
+# (%APPDATA%\Bioptime, ~/Library/Application Support/Bioptime), so changing it later would orphan that data.
+appId: com.bioptime.desktop
+productName: Bioptime
+
+directories:
+  output: dist
+  # icons and other packaging resources; never "build", which the repository's .gitignore ignores at any depth
+  buildResources: resources
+
+# Inside the app's archive (app.asar): the shell's own code and nothing else. There are no runtime dependencies.
+files:
+  - main.js
+  - bootstrap.mjs
+  - lib/**
+  - build-info.json
+  - package.json
+asar: true
+npmRebuild: false
+
+# Beside the archive, as plain files: the server bundle, the portal, the built-in site and the exercise media
+# (scripts/stage.mjs assembles the folder). The server reads them from disk, so they cannot live in the archive.
+extraResources:
+  - from: payload
+    to: payload
+
+# Never publish from a build: releases are made by the release workflow from the uploaded files.
+publish: null
+
+# Fuses are switches written into the Electron binary itself. With these the shipped program cannot be made to run
+# as a plain Node, takes no Node options or debugger from the environment or the command line, loads its code only
+# from the archive, checks the archive against the hash stored in the binary (macOS and Windows), and gives pages
+# from file: addresses no special rights. The smoke test overrides enableNodeCliInspectArguments on its own
+# Linux build, because Playwright attaches through the debugger; that build is never shipped.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+  grantFileProtocolExtraPrivileges: false
+
+# macOS: one disk image per chip family. No Apple developer certificate exists for this project, so the app gets an
+# ad-hoc signature (identity "-"): without any signature an Apple-chip Mac reports the app as damaged. The hardened
+# runtime is off because an ad-hoc signature cannot satisfy it; nothing is sent to Apple for notarising.
+mac:
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  category: public.app-category.healthcare-fitness
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+dmg:
+  artifactName: Bioptime-mac-${arch}.${ext}
+  # no update feed is published, so no update description beside the image
+  writeUpdateInfo: false
+
+# Windows: one installer, 64-bit, for the person who runs it (no administrator rights), and it leaves the demo
+# data in place when the app is removed.
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  artifactName: Bioptime-windows-x64-setup.${ext}
+  # no update feed is published, so no block map beside the installer
+  differentialPackage: false
+
+# Linux is not shipped: the unpacked folder exists only for the smoke test.
+linux:
+  target:
+    - dir

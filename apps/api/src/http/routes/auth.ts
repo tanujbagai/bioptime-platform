@@ -28,7 +28,9 @@ function setSessionCookie(reply: FastifyReply, token: string, expiresAt: string,
 const SIGNED_IN_HINT = 'bp_signed_in';
 
 export function authRoutes(app: FastifyInstance): void {
-  const secure = app.config.isProduction;
+  // Secure whenever the public origin is https, in every mode (a hosted demo is one); a plain http origin (a laptop, the
+  // desktop app) keeps the cookie usable, as before
+  const secure = app.config.isProduction || /^https:\/\//i.test(app.config.PUBLIC_ORIGIN);
   /* Demo mode hands out what email or an authenticator app would otherwise carry: reset and verification tokens
      (demoToken), the current authenticator code (GET /auth/demo/totp) and the sign-in's pointer to it (previewCodePath).
      With DEMO_STAFF_HELPERS=0 (config.demoStaffHelpers false) none of them is handed out for an administrator or owner
@@ -159,7 +161,10 @@ export function authRoutes(app: FastifyInstance): void {
     return { user: auth.publicUser(u) };
   });
 
-  def(app, { method: 'POST', path: '/auth/password/change', summary: 'Change the password (other sessions are signed out)', tag: 'auth', auth: 'any', body: z.object({ currentPassword: z.string().min(1), newPassword: passwordSchema }) }, async (req) => {
+  // its own limit, as every password route has: each call checks a password with scrypt, which holds the server's only
+  // thread for tens of milliseconds (review finding HC-A-02). A wrong current password counts toward the account's
+  // lockout as a wrong sign-in password does (auth/service.ts changePassword)
+  def(app, { method: 'POST', path: '/auth/password/change', summary: 'Change the password (other sessions are signed out)', tag: 'auth', auth: 'any', body: z.object({ currentPassword: z.string().min(1), newPassword: passwordSchema }), rateLimit: { max: 10, timeWindow: '10 minutes' }, responses: { '401': 'INVALID_CREDENTIALS: the current password is not right (it counts toward the account lockout, as a wrong sign-in password does)', '429': 'RATE_LIMITED: 10 changes in 10 minutes from one address, or the account is locked for 10 minutes after 5 wrong passwords' } }, async (req) => {
     const input = parse(z.object({ currentPassword: z.string().min(1), newPassword: passwordSchema }), req.body);
     auth.changePassword(req.ctx, req.ctx.actor!.id, input.currentPassword, input.newPassword, req.ctx.actor!.sessionId);
     return { ok: true };

@@ -3,6 +3,7 @@
    findServer; tester builds only) the relay keeps a quick-tunnel address current by itself; a typed address stays the
    tester's choice. Changing the server signs this device out; the client app then shows its sign-in (with the one-tap
    preview card where the new server offers it), a staff build's open preview opens its session again by itself.
+   A hosted demo that is still starting (its warm-up answers 503 STARTING) is said to be starting, not to be in use.
    The client app draws it in the sign-in's look (ServerFx); a staff build keeps the earlier body unchanged
    (ServerLegacy, the staff kit). The password manager is kept away from the preview login fields (autofill off), so it
    cannot offer that login to the Email field of a sign-in. */
@@ -16,6 +17,9 @@ import { clearCache } from '@/lib/cache';
 import { Button, Field, Input, KV, Notice, P, Row, Screen, Title } from '@/components/ui';
 import { Button as FxButton, Field as FxField, GlassCard, Input as FxInput, KVRow, Notice as FxNotice, T, fx } from '@/fx';
 import { AuthScreen } from '@/flow/auth/AuthScreen';
+
+/** The code a hosted demo's warm-up answers with while it prepares its data (apps/api/src/hosted/warmup.ts). */
+const SERVER_STARTING = 'STARTING';
 
 /** The address, the preview login and their checks, shared by both bodies. */
 function useServerForm() {
@@ -44,6 +48,9 @@ function useServerForm() {
       try { const c = await get<PublicConfig>('/public/config'); if (c?.openPreview) check = { kind: 'info', text: STAFF_APP ? `Now using ${asked}.` : `Now using ${asked}. Sign in again, or continue without signing in from the sign-in screen.` }; }
       catch (e) {
         if (e instanceof ApiError && (e.code === PREVIEW_GATE || e.offline)) check = { kind: 'error', text: e.code === PREVIEW_GATE ? e.message : `${asked} could not be reached. Check the address and the connection.` };
+        // a hosted demo that is starting (its warm-up answers every API address with 503 STARTING until the data is ready):
+        // the server is there, and the first screen looks again by itself until it answers (lib/auth)
+        else if (e instanceof ApiError && e.code === SERVER_STARTING) check = { kind: 'info', text: `Now using ${asked}. The server is starting, which takes about a minute. The first screen keeps trying until the server is ready.` };
         // nothing answered there: the link relay may know the shared link's current address (a typed address that is not
         // a quick tunnel stays as typed; lib/config findServer)
         if (serverUnreachable(e)) await findServer(true);
@@ -61,7 +68,7 @@ function useServerForm() {
 }
 
 const ADDRESS_HINT = 'Example: http://192.168.1.20:3000 for a Mac on the same Wi-Fi, or a shared preview link (https://….trycloudflare.com). The Android emulator reaches the host at http://10.0.2.2:3000.';
-const USER_HINT = 'Only for an address behind a preview password, such as a shared preview link. Leave empty for none. This is not your Bioptime account: sign in with your own email afterwards.';
+const USER_HINT = 'Only for an address behind a preview password, such as a shared preview link. Usually bioptime, which is also used when you type only the password. Leave both empty for none. This is not your Bioptime account: sign in with your own email afterwards.';
 const FOOTNOTE = 'No credentials or keys are built into this app. A preview password stays in this device’s secure storage and goes only to the address it was saved with. Changing the server signs this device out; Reset also removes the preview password.';
 const passHint = (saved: { user: string } | null) => (saved ? `A password is saved for ${saved.user}. Leave this empty to keep it, also for a new address.` : 'Kept in this device’s secure storage and sent only to the address above.');
 

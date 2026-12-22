@@ -1,0 +1,52 @@
+# Render Blueprint for the Bioptime demo: one web service on Render's free plan, built from the Dockerfile at the root
+# of this repository. The "Deploy to Render" link in docs/HOSTING.md reads this file.
+#
+# Everything else the server needs comes from the hosted profile inside the image (apps/api/src/hosted.ts): the port,
+# demo mode, the public address (from RENDER_EXTERNAL_URL, which Render sets), the shared link for the member and coach
+# workspaces, the data folder. That is why HOST, PORT, BIOPTIME_MODE and the OPEN_PREVIEW settings are not here: the
+# same image behaves the same on any host.
+#
+# Render facts behind these lines were checked on 19 December 2026; docs/HOSTING.md lists the ones that could not be
+# checked (the free plan in this region, a box left empty when deploying) and what to do if one turns out wrong.
+services:
+  - type: web
+    name: bioptime-demo          # the address becomes https://bioptime-demo.onrender.com (a random ending is added if the name is taken)
+    runtime: docker
+    plan: free                   # keep this line: without it Render chooses a paid plan
+    region: singapore            # the closest to India; it cannot be changed after the first deploy (if it is refused, oregon)
+    # no "branch" line on purpose: the service follows the branch the Blueprint was created from
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health # answered from the first seconds of a start, and never behind the preview gate
+    # with Render connected to GitHub (docs/HOSTING.md, step 2), a push that changes the server builds it and starts it
+    # again (the demo data then starts afresh); a push that changes only other parts of the repository (the phone app,
+    # the desktop app, documents) does not
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - Dockerfile
+        - .dockerignore
+        - package.json
+        - package-lock.json
+        - tsconfig.base.json
+        - packages/**
+        - apps/api/package.json
+        - apps/api/tsconfig.json
+        - apps/api/scripts/**
+        - apps/api/src/**
+        - apps/api/media/**
+        - apps/dashboard/**
+        - apps/home/**
+      ignoredPaths: []
+    envVars:
+      # made by Render once, at the first deploy, and kept: the preview gate's cookie survives a sleep (sign-ins do
+      # not, because the data starts afresh)
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: TOKEN_SECRET
+        generateValue: true
+      # typed by the person who deploys, on Render's deploy page; leave a box empty to keep that feature off
+      - key: PREVIEW_GATE_PASSWORD   # one password in front of the whole site (user name: bioptime)
+        sync: false
+      - key: DEMO_ADMIN_PASSWORD     # the administrator door (with the authenticator code from the README's key)
+        sync: false

@@ -238,8 +238,10 @@ export async function seedShowcase(base: Ctx, services: Services): Promise<{ mem
   const ownerRow = user('owner@demo.bioptime.test'), adminRow = user('admin@demo.bioptime.test');
   if (!priyaRow || !ashaRow || !ownerRow || !adminRow) throw new Error('showcase: the demo accounts are missing');
   const priya = priyaRow.id, asha = ashaRow.id;
-  // a clock at a past moment; never later than the real now (a time later today has not happened yet)
-  const clamp = (iso: string) => (iso < realNow ? iso : addMinutes(realNow, -1));
+  // a clock at a past moment; never later than the real now (a time later today has not happened yet), and never before
+  // today began (in the first minute after midnight a minute before now is yesterday, where today's log is in the future)
+  const minuteAgo = addMinutes(realNow, -1), startOfToday = zonedToIso(today, 0);
+  const clamp = (iso: string) => (iso < realNow ? iso : minuteAgo > startOfToday ? minuteAgo : startOfToday);
   const as = (u: { id: string; role: Role; email: string; name: string }, when?: string): Ctx => ({ ...base, actor: { id: u.id, role: u.role, email: u.email, name: u.name }, ...(when ? { now: () => clamp(when) } : {}) });
   const member = (when?: string) => as(priyaRow, when), coach = (when?: string) => as(ashaRow, when);
   const owner = as(ownerRow), admin = (when?: string) => as(adminRow, when);

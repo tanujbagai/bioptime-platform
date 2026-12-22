@@ -1,0 +1,120 @@
+<!doctype html>
+<!-- The home page of the built-in site (apps/home): what a visitor sees at / on a hosted demo and in the desktop app.
+     It says what runs here, shows the three doors into the portal and points to the downloads. Plain HTML: it reads
+     without script. assets/doors.js only adds what this server says about each door, and assets/newsletter.js acts
+     on the two newsletter links the product's messages carry, which land on this page. -->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bioptime</title>
+<meta name="description" content="The whole Bioptime platform, running as a demonstration: the member portal, the coach workspace and the administrative portal.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/assets/brand/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/brand/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/brand/apple-touch-icon-180.png">
+<link rel="manifest" href="/portal/manifest.webmanifest">
+<link rel="preload" href="/assets/fonts/BebasNeue-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="/assets/fonts/montserrat-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/site.css">
+<script type="module" src="/assets/doors.js"></script>
+<script type="module" src="/assets/newsletter.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="siteHead">
+<div class="wrap">
+<a class="brand" href="/" aria-current="page"><img src="/assets/brand/lockup-horizontal-on-black.svg" alt="Bioptime home page" width="176" height="32"></a>
+<nav class="siteNav" aria-label="Site">
+<ul>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+</ul>
+</nav>
+</div>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="wrap">
+
+<section class="hero">
+<p class="eyebrow">Demonstration</p>
+<h1 class="display">All of Bioptime, running here.</h1>
+<p class="lead">This address runs the whole platform: the member portal, the coach workspace and the administrative portal. Pick a door and look around.</p>
+<p class="notice"><strong>This is a demonstration.</strong> Every person in it is invented, payments are simulated so no money moves, and no email or text message is sent.</p>
+</section>
+
+<div class="status" id="newsletter" role="status" tabindex="-1"></div>
+<div class="status" id="signedIn" role="status"></div>
+
+<section class="section" aria-labelledby="doorsTitle">
+<h2 id="doorsTitle">Three doors, one Bioptime</h2>
+<p>Members, coaches and the Bioptime team each have their own way in.</p>
+<div class="grid grid-3">
+<article class="card door">
+<h3>Members</h3>
+<p class="doorText muted">Your programme, your coach, your blood tests and your progress, in one place.</p>
+<p class="doorHint muted" data-door-hint="member" hidden></p>
+<p class="doorHint muted" data-own-account hidden>Made a member account here? <a href="/login/client?account=own">Sign in to your own account</a></p>
+<a class="btn btn-primary btn-block" href="/login/client">Enter<span class="vh"> as a member</span></a>
+</article>
+<article class="card door">
+<h3>Coaches</h3>
+<p class="doorText muted">Your clients, their plans, reports to review and the consultations on your calendar.</p>
+<p class="doorHint muted" data-door-hint="coach" hidden></p>
+<a class="btn btn-secondary btn-block" href="/login/coach">Enter<span class="vh"> as a coach</span></a>
+</article>
+<article class="card door">
+<h3>Administrators</h3>
+<p class="doorText muted">Packages, assignments, content, integrations and the audit trail.</p>
+<p class="doorHint muted" data-door-hint="admin" hidden></p>
+<a class="btn btn-secondary btn-block" href="/login/admin">Enter<span class="vh"> as an administrator</span></a>
+</article>
+</div>
+<noscript><p class="note">The portal behind these doors needs JavaScript, which is switched off in this browser. Switch it on and load the page again.</p></noscript>
+</section>
+
+<section class="section" aria-labelledby="appsTitle">
+<h2 id="appsTitle">On your phone and your computer</h2>
+<p>One Android app holds all three doors. The desktop apps for Windows and Mac show a Bioptime server such as this one, or run the whole platform by themselves. This site can also be installed straight from the browser.</p>
+<div class="actions">
+<a class="btn btn-secondary" href="/download">See the downloads</a>
+</div>
+</section>
+
+<section class="section" aria-labelledby="moreTitle">
+<h2 id="moreTitle">New here?</h2>
+<p>Create a member account to see Bioptime as a new member does. The account lives in this demonstration only.</p>
+<ul class="links">
+<li><a href="/register">Create a member account</a></li>
+<li><a href="/reset-password">Reset a forgotten password</a></li>
+<li><a href="/contact">Ask a question</a></li>
+</ul>
+</section>
+
+</div>
+</main>
+
+<footer class="siteFoot">
+<div class="wrap">
+<img class="footLogo" src="/assets/brand/lockup-vertical-tagline-on-black.svg" alt="Bioptime. Your wellness, our passion." width="148" height="119" loading="lazy">
+<div>
+<nav aria-label="Footer">
+<ul>
+<li><a href="/">Home</a></li>
+<li><a href="/login">Sign in</a></li>
+<li><a href="/download">Downloads</a></li>
+<li><a href="/contact">Contact</a></li>
+<li><a href="/privacy">Privacy</a></li>
+<li><a href="/terms">Terms</a></li>
+</ul>
+</nav>
+<p>This is a demonstration: the people in it are invented and payments are simulated.</p>
+<p>Bioptime offers general wellbeing guidance and coaching, not medical advice.</p>
+</div>
+</div>
+</footer>
+</body>
+</html>

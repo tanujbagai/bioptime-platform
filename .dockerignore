@@ -1,0 +1,25 @@
+# What the image build (Dockerfile) may see of this repository: only what it builds and what the server serves. The
+# list starts by leaving everything out, then lets in exactly the folders it needs, then leaves out of those whatever
+# must never be in an image: installed packages, build output (the image builds its own), the API's data folder and
+# any database, environment files, logs and the tests. A new folder at the top of the repository stays out until it
+# is named here.
+*
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!packages
+!apps/api
+!apps/dashboard
+!apps/home
+
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+**/*.sqlite
+**/*.sqlite-*
+**/*.db
+**/*.log
+apps/api/data
+apps/api/tests

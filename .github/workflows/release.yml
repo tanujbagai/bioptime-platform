@@ -1,0 +1,419 @@
+# Builds the apps people download and publishes them on the repository's Releases page. See .github/CI.md.
+# It calls android.yml (Bioptime-android.apk, the all-in-one app) and desktop.yml (Bioptime-windows-x64-setup.exe,
+# Bioptime-mac-arm64.dmg and Bioptime-mac-x64.dmg), then the job `publish` writes SHA256SUMS.txt and makes the release:
+# - A change on main (or a run started by hand on main): a normal release, tag build-<run number>, marked latest, and
+#   only when every file was built and checked. The stable links
+#   https://github.com/tanujbagai/bioptime-platform/releases/latest/download/<file name> then fetch its files. A re-run
+#   of an older run is published without "latest" when a newer build-<n> is the latest release already. Keep this
+#   file's name: the tags and that rule use its run numbers, which GitHub counts from 1 for each workflow.
+# - A pull request: the builds only; their files stay on the run's page for 14 days. A pull request from a branch of
+#   THIS repository that carries the label preview-release also gets a pre-release, tag preview-pr-<number>, replaced
+#   on every run and never marked latest. It may lack a file whose build failed; its notes then say which.
+# A pull request from a fork never gets a secret, write permission or a release, and pull_request_target is never used.
+# `publish` is the only job in the repository's workflows with write permission (contents: write, to make a release).
+# It checks out nothing and runs none of the repository's code: it downloads this run's artifacts and calls gh.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - 'release-server.txt'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/android.yml'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    # labeled: adding the label preview-release starts a run that publishes the preview at once
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - 'release-server.txt'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/android.yml'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+# Every job reads only, except `publish`.
+permissions:
+  contents: read
+
+# One group per pull request and one per branch. A newer push to a pull request cancels its older run; on main a run
+# that has started is never cancelled (a release is never stopped half way), and at most one more waits behind it.
+# Adding any other label to a pull request gets a group of its own, so it cannot cancel a build in progress.
+concurrency:
+  group: >-
+    release-${{ github.event.pull_request.number || github.ref }}-${{
+    (github.event.action == 'labeled' && github.event.label.name != 'preview-release') && github.run_id || 'run' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  android:
+    name: Android
+    # a label other than preview-release changes nothing: no build
+    if: ${{ !(github.event.action == 'labeled' && github.event.label.name != 'preview-release') }}
+    # a called workflow can only lower these, never raise them
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android.yml
+    with:
+      variant: all-in-one
+      artifact-name: Bioptime-android.apk
+    # Optional (see "Signing the APK" in CI.md): without all four the APK is signed with a throwaway key. GitHub gives a
+    # run for a pull request from a fork no secrets at all, so such a build always gets the throwaway key.
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  desktop:
+    name: Desktop
+    if: ${{ !(github.event.action == 'labeled' && github.event.label.name != 'preview-release') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+
+  publish:
+    name: Publish
+    needs: [android, desktop]
+    # main (a push, or a run by hand on main): a normal release, only when both workflows passed. desktop.yml passes
+    # only when its three jobs did: the Windows installer was installed and started on Windows, and each Mac app was
+    # started on an Apple-chip Mac, the Intel one under Rosetta (skipped with a warning when Rosetta is missing).
+    # A pull request: a preview, only from a branch of this repository that carries the label preview-release, and
+    # when at least one of the two workflows passed. Anything else ends after the builds.
+    if: >-
+      ${{ !cancelled() && (
+        (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+          && needs.android.result == 'success' && needs.desktop.result == 'success')
+        || (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && contains(github.event.pull_request.labels.*.name, 'preview-release')
+          && (needs.android.result == 'success' || needs.desktop.result == 'success'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The only write permission in the repository's workflows. Nothing here checks out or runs repository code.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # every artifact of this run whose name starts with "Bioptime-" (names are matched case by case, so the Linux
+      # job's screenshot, bioptime-desktop-smoke-screenshot-<n>, is not one of them); each holds one file of its name
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Bioptime-*
+          path: release
+          merge-multiple: true
+
+      - name: Check the files and write the checksums
+        id: files
+        env:
+          ANDROID_RESULT: ${{ needs.android.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+        run: |
+          mkdir -p release
+          cd release
+          ls -l
+          missing="$RUNNER_TEMP/missing.md"
+          : > "$missing"
+          kept=()
+          for name in Bioptime-android.apk Bioptime-windows-x64-setup.exe Bioptime-mac-arm64.dmg Bioptime-mac-x64.dmg; do
+            if [ "$name" = Bioptime-android.apk ]; then result="${ANDROID_RESULT}"; build=Android; else result="${DESKTOP_RESULT}"; build=desktop; fi
+            # a file is published only when the whole workflow that made it passed
+            if [ "$result" = success ] && [ -s "$name" ]; then
+              kept+=("$name")
+              continue
+            fi
+            if [ "$result" = success ]; then
+              if [ -e "$name" ]; then why='the file is empty'; else why='the file is not among its artifacts'; fi
+              printf -- '- `%s`: the %s workflow passed, but %s\n' "$name" "$build" "$why" >> "$missing"
+            else
+              printf -- '- `%s`: the %s workflow ended with "%s"\n' "$name" "$build" "$result" >> "$missing"
+            fi
+            rm -f -- "$name"
+          done
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ -s "$missing" ]; then
+            echo "::error::a release must carry every file (each stable link names one), and these are missing: $(tr '\n' ' ' < "$missing")"
+            exit 1
+          fi
+          if [ "${#kept[@]}" = 0 ]; then
+            echo "::error::no file to publish"
+            exit 1
+          fi
+          sha256sum -- "${kept[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "files=${kept[*]} SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Write the release notes
+        id: notes
+        env:
+          FILES: ${{ steps.files.outputs.files }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SERVER: ${{ needs.android.outputs.server }}
+          SERVER_SOURCE: ${{ needs.android.outputs.server-source }}
+          UPLOAD_SIGNED: ${{ needs.android.outputs.upload-signed }}
+        run: |
+          has() { [[ " ${FILES} " == *" $1 "* ]]; }
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            mode=preview
+            source_sha="${HEAD_SHA}"
+            tag="preview-pr-${PR_NUMBER}"
+            title="Preview of pull request #${PR_NUMBER} (${source_sha::7}): not a release"
+          else
+            mode=release
+            source_sha="${GITHUB_SHA}"
+            tag="build-${GITHUB_RUN_NUMBER}"
+            title="Bioptime build ${GITHUB_RUN_NUMBER} (${source_sha::7})"
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            if [ "$mode" = preview ]; then
+              echo "**An unreviewed preview, not a release.** It was built from pull request #${PR_NUMBER}, which nobody has reviewed or merged yet, and it is replaced each time that pull request changes. Use it only to try that pull request."
+              echo
+              echo "Built from commit ${source_sha} of the pull request, merged into ${GITHUB_BASE_REF} as GitHub builds every pull request (the commit built: ${GITHUB_SHA})."
+            else
+              echo "Built from main at commit ${source_sha}."
+            fi
+            echo
+            echo "| File | What it is |"
+            echo "| --- | --- |"
+            if has Bioptime-android.apk; then echo '| `Bioptime-android.apk` | The Android app, all in one: the member app with the coach and administrator workspaces. Android 7 or later. |'; fi
+            if has Bioptime-windows-x64-setup.exe; then echo '| `Bioptime-windows-x64-setup.exe` | The desktop app for Windows 10 or 11, 64-bit (an installer). |'; fi
+            if has Bioptime-mac-arm64.dmg; then echo '| `Bioptime-mac-arm64.dmg` | The desktop app for a Mac with an Apple chip (M1 or later), macOS 13 or later. |'; fi
+            if has Bioptime-mac-x64.dmg; then echo '| `Bioptime-mac-x64.dmg` | The desktop app for a Mac with an Intel processor, macOS 13 or later. |'; fi
+            echo '| `SHA256SUMS.txt` | The SHA-256 checksum of every file above. |'
+            if [ -s "$RUNNER_TEMP/missing.md" ]; then
+              echo
+              echo "Not in this preview, because its build failed or did not run (the run below says why):"
+              echo
+              cat "$RUNNER_TEMP/missing.md"
+            fi
+            echo
+            echo "How to install each file, step by step: [docs/DOWNLOADS.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${source_sha}/docs/DOWNLOADS.md)."
+            echo
+            echo "No file here carries a publisher's signature, so each system warns the first time:"
+            echo
+            echo '- Android asks whether the browser may install apps ("Install unknown apps").'
+            echo '- Windows shows "Windows protected your PC": press "More info", then "Run anyway".'
+            echo '- macOS refuses the first start. On macOS 15 and later open System Settings, Privacy & Security, and press "Open Anyway"; on macOS 13 and 14 Control-click the app in Applications, choose "Open", then "Open" again in the message.'
+            echo
+            echo "The Windows and macOS steps follow Microsoft's and Apple's own descriptions and have not yet been tried with these files."
+            if has Bioptime-android.apk; then
+              echo
+              case "${UPLOAD_SIGNED}" in
+                1) echo "The APK is signed with the Bioptime upload key. If Android refuses to install it over a Bioptime app signed with another key, remove that app first (this deletes what it kept on the phone)." ;;
+                0) echo "The APK is signed with a key made for this build only, so Android refuses to install it over any other Bioptime build: remove the old app first (this deletes what it kept on the phone)." ;;
+                *) echo "If Android refuses to install the APK over an older Bioptime app, remove the old app first (this deletes what it kept on the phone)." ;;
+              esac
+              # true while apps/mobile is version 1.0.0 (version code 2 in app/build.gradle): change it with the version
+              echo
+              echo "A phone with the earlier Bioptime app, version 2.16.0, must remove that app first: this APK is version 1.0.0, with a lower version number and another signature, so Android will not install it over 2.16.0. Removing 2.16.0 deletes what that app kept on the phone."
+              echo
+              case "${SERVER_SOURCE}" in
+                variable | file)
+                  if [ "${SERVER_SOURCE}" = variable ]; then from='the repository variable BIOPTIME_API_BASE'; else from='the file release-server.txt'; fi
+                  if [ -n "${SERVER}" ]; then
+                    echo "Built for the server ${SERVER} (from ${from}): the phone app uses it, and the desktop apps show it at their first start. Both can be pointed at another server."
+                  else
+                    echo "Built for the server address in ${from}, which GitHub hid from this text."
+                  fi ;;
+                none)
+                  echo "No server address is built in. In the phone app, set one on its first screen (\"Change the server address (testers)\", or \"Set the server address\" when it says \"Service not reached\"). The desktop apps start with the demo built into them (\"This computer\")." ;;
+                *)
+                  echo "The server address built into these files is not known here (the Android workflow did not report it)." ;;
+              esac
+            else
+              echo
+              echo "At their first start the desktop apps show the server in the repository variable BIOPTIME_API_BASE, else the one in release-server.txt, and the demo built into them (\"This computer\") when neither is set."
+            fi
+            echo
+            echo "SHA-256 checksums (the same as SHA256SUMS.txt):"
+            echo
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "The workflow run that built these files: ${run_url}"
+          } > "$notes"
+          {
+            echo "mode=${mode}"
+            echo "tag=${tag}"
+            echo "title=${title}"
+            echo "source-sha=${source_sha}"
+          } >> "$GITHUB_OUTPUT"
+          cat "$notes"
+
+      - name: Publish
+        env:
+          FILES: ${{ steps.files.outputs.files }}
+          MODE: ${{ steps.notes.outputs.mode }}
+          TAG: ${{ steps.notes.outputs.tag }}
+          TITLE: ${{ steps.notes.outputs.title }}
+          SOURCE_SHA: ${{ steps.notes.outputs.source-sha }}
+        run: |
+          read -r -a files <<< "${FILES}"
+          refs="repos/${GITHUB_REPOSITORY}/git/refs"
+          # gh's error output on one line, for a message
+          said() { tr '\n' ' ' < "$1" 2> /dev/null | sed 's/ *$//' | cut -c 1-300 || true; }
+          # GitHub's refusal of the commit itself: HTTP 403 or 404 from the API, what GitHub answers a workflow's token
+          # that may not tag or release a commit. These lines never count: a file upload's, a rate limit's (GitHub may
+          # answer that with 403 too), the one gh adds when removing its own draft failed, and gh's check for a release
+          # under the tag (a read, which this job's token may always make; its answer has no message, so a rate limit
+          # there does not say so). Any other failure, such as a network error or an HTTP 502, is a passing one: it is
+          # tried again, never taken for a refusal.
+          refused() {
+            awk '{ s = tolower($0) } s ~ /uploads\.github\.com|rate limit|cleaning up draft failed/ { next }
+              s ~ /error checking for existing release|\/releases\/tags\// { next }
+              /HTTP (403|404)/ { found = 1 } END { exit !found }' "$1"
+          }
+          if [ "${MODE}" = preview ]; then
+            # The previous preview of this pull request goes first: its release (a draft left by an interrupted run as
+            # well), then its tag, in two calls that tolerate a missing tag. All builds are done before this point.
+            for attempt in 1 2 3 4 5; do
+              gh release view "${TAG}" > /dev/null 2>&1 || break
+              gh release delete "${TAG}" --yes || sleep "${attempt}"
+            done
+            if gh release view "${TAG}" > /dev/null 2>&1; then
+              echo "::error::the previous release ${TAG} could not be deleted"
+              exit 1
+            fi
+            gh api --method DELETE "${refs}/tags/${TAG}" > /dev/null 2>&1 || true
+            flags=(--prerelease --latest=false)
+          else
+            # a re-run of a run that published already: the run number, and so the tag, is the same
+            if [ "$(gh release view "${TAG}" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
+              echo "::error::${TAG} is published already (by an earlier attempt of this run); start a new run to publish again"
+              exit 1
+            fi
+            # /releases/latest/download/<file name> must follow the newest normal release, so a re-run of an older run
+            # (its run number is lower than the latest build's) never takes "latest" from a newer build. Explicit either
+            # way: GitHub marks a newly published release latest unless told not to.
+            latest=''
+            for attempt in 1 2 3; do
+              if latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest-error.txt"); then
+                break
+              fi
+              # not found: no release yet
+              latest=''
+              if grep -q 'HTTP 404' "$RUNNER_TEMP/latest-error.txt"; then break; fi
+              if [ "${attempt}" = 3 ]; then
+                echo "::error::the latest release could not be read, so it is not known whether ${TAG} is the newest build: $(said "$RUNNER_TEMP/latest-error.txt")"
+                exit 1
+              fi
+              sleep $((attempt * 10))
+            done
+            flags=(--latest)
+            if [[ "${latest}" =~ ^build-([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -gt "${GITHUB_RUN_NUMBER}" ]; then
+              echo "::warning::${latest} is newer than this build: ${TAG} is not marked latest, and the stable links stay on ${latest}"
+              flags=(--latest=false)
+            fi
+          fi
+          # The tag goes on the commit that was built (GitHub accepted that for pull request #1, which changes workflow
+          # files, on 19 and 21 Dec 2026). A tag that is there already on that commit counts: left by an earlier
+          # attempt, or made by a call whose answer was lost. A refusal leads to the fallback below; any other failure
+          # is tried again, then stops the job.
+          tagged=no
+          for attempt in 1 2 3; do
+            if gh api --method POST "${refs}" -f "ref=refs/tags/${TAG}" -f "sha=${SOURCE_SHA}" > /dev/null 2> "$RUNNER_TEMP/tag-error.txt"; then
+              tagged=yes
+              break
+            fi
+            at=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq .object.sha 2> /dev/null) || at=''
+            if [ "${at}" = "${SOURCE_SHA}" ]; then
+              tagged=yes
+              break
+            elif [ -n "${at}" ]; then
+              # never publish new files under a tag that names another commit
+              echo "::error::the tag ${TAG} exists already, on commit ${at}: delete it (and a release that uses it) by hand, then run this again"
+              exit 1
+            fi
+            if refused "$RUNNER_TEMP/tag-error.txt"; then break; fi
+            if [ "${attempt}" = 3 ]; then
+              echo "::error::the tag ${TAG} could not be made on ${SOURCE_SHA}: $(said "$RUNNER_TEMP/tag-error.txt")"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+          cd release
+          # With files, gh makes a draft, uploads every file and only then publishes (it removes the draft when an
+          # upload or the publishing fails), so a release is never seen with files missing. Never --clobber. Up to
+          # three attempts; one that failed but left the release published (the answer was lost on its way back) counts
+          # as done. A refusal ends the attempts at once.
+          publish() {
+            local try
+            for try in 1 2 3; do
+              if gh release create "${TAG}" "${files[@]}" --title "${TITLE}" --notes-file "$1" "${flags[@]}" 2> "$RUNNER_TEMP/create-error.txt"; then
+                return 0
+              fi
+              cat "$RUNNER_TEMP/create-error.txt" >&2
+              if [ "$(gh release view "${TAG}" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; then
+                echo "${TAG} is published all the same: gh's answer was lost on its way back"
+                return 0
+              fi
+              if refused "$RUNNER_TEMP/create-error.txt"; then return 1; fi
+              if [ "${try}" -lt 3 ]; then sleep $((try * 10)); fi
+            done
+            return 1
+          }
+          if [ "${tagged}" = yes ] && publish "$RUNNER_TEMP/notes.md"; then
+            echo "Published ${TAG} on ${SOURCE_SHA}"
+          elif [ "${tagged}" = yes ] && ! refused "$RUNNER_TEMP/create-error.txt"; then
+            # a passing error never moves the tag: it stays on the built commit for the next attempt
+            echo "::error::${TAG} could not be published (three attempts): $(said "$RUNNER_TEMP/create-error.txt")"
+            exit 1
+          else
+            # GitHub refused the tag on the built commit, or the release on that tag: the tag is made from the head of
+            # the default branch instead, and the run and the notes say why. A safety net: not needed so far.
+            if [ "${tagged}" = yes ]; then
+              why="GitHub refused the release on a tag there ($(said "$RUNNER_TEMP/create-error.txt"))"
+              gh api --method DELETE "${refs}/tags/${TAG}" > /dev/null 2>&1 || true
+            else
+              why="GitHub refused the tag there ($(said "$RUNNER_TEMP/tag-error.txt"))"
+            fi
+            echo "::warning::the tag ${TAG} is not on ${SOURCE_SHA}: ${why}; it is made from the head of the default branch instead"
+            {
+              cat "$RUNNER_TEMP/notes.md"
+              echo
+              echo "The tag ${TAG} is not on commit ${SOURCE_SHA}: ${why}, so it was made from the head of the default branch when this was published. The \"Source code\" archives GitHub adds below are of the tagged commit, which can differ from the commit built: the commit named at the top is the one these files come from."
+            } > "$RUNNER_TEMP/notes-fallback.md"
+            if ! publish "$RUNNER_TEMP/notes-fallback.md"; then
+              echo "::error::${TAG} could not be published: $(said "$RUNNER_TEMP/create-error.txt")"
+              exit 1
+            fi
+          fi
+          # the release is out: a failure to read its address only makes the summary plainer
+          url=$(gh release view "${TAG}" --json url --jq .url 2> /dev/null) || url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          {
+            echo "### Published: ${TITLE}"
+            echo "${url}"
+            echo
+            if [ "${MODE}" = release ]; then
+              if [ "${flags[0]}" = --latest ]; then
+                echo "The stable links now fetch these files:"
+                base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download"
+              else
+                echo "Not marked latest (a newer build is): this release's own links:"
+                base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+              fi
+            else
+              echo "This preview's links (they stay the same while the pull request is open):"
+              base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+            fi
+            for name in "${files[@]}"; do echo "- ${base}/${name}"; done
+          } >> "$GITHUB_STEP_SUMMARY"

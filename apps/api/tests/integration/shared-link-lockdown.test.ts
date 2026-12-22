@@ -182,6 +182,166 @@ test('the portal reads the list: absent opens every workspace (older servers), a
   assert.match(logins, /enrol\?\.preview && demo && staffHelpers && /);
 });
 
+/* The app (apps/mobile). A staff build (EXPO_PUBLIC_STAFF_APP=1, the all-in-one app) read only openPreview: true, so on
+   the shared link its administrator door asked for a session, was refused and showed "Bioptime did not open" instead
+   of the sign-in form. Its rules now live in apps/mobile/src/lib/openPreview.ts, a plain file loaded here as it is:
+   it must read the list exactly as the portal's file does, and agree with what the server really answers. The client
+   app (the default build) reads none of it (appFitterify.test.ts pins that in the app's sources). */
+type AppDoor = 'member' | 'coach' | 'admin';
+const APP_DOORS: AppDoor[] = ['member', 'coach', 'admin'];
+const APP = { 'x-bioptime-client': 'mobile' };
+type AppRules = {
+  previewWorkspacesFrom: (config: unknown) => AppDoor[]; previewOpens: (config: unknown, workspace: AppDoor) => boolean; previewNarrowed: (config: unknown) => boolean;
+  previewOnStart: (config: unknown, remembered: AppDoor | null) => AppDoor | null; previewAfterSignOut: (config: unknown, was: AppDoor | null) => AppDoor | null;
+  previewForgets: (config: unknown, was: AppDoor | null) => boolean;
+};
+type PortalRules = { previewWorkspacesFrom: (config: unknown) => AppDoor[]; previewOpens: (on: boolean, list: readonly AppDoor[], ws: 'client' | 'coach' | 'admin') => boolean };
+// computed specifiers keep both files out of the API's typecheck
+const appRules = async () => await import(pathToFileURL(path.join(PLATFORM_ROOT, 'apps/mobile/src/lib/openPreview.ts')).href) as AppRules;
+const portalRules = async () => await import(pathToFileURL(path.join(PLATFORM_ROOT, 'apps/dashboard/src/lib/openPreview.ts')).href) as PortalRules;
+
+test('the app reads the list exactly as the portal does: no list, an empty list, a list without admin, all three, unknown names', async () => {
+  const app = await appRules(), portal = await portalRules();
+  const portalOpens = (config: unknown, ws: AppDoor) => portal.previewOpens((config as { openPreview?: unknown } | null)?.openPreview === true, portal.previewWorkspacesFrom(config), ws === 'member' ? 'client' : ws);
+  // the five cases by name, with the answer both must give
+  const named: Array<[string, unknown, AppDoor[]]> = [
+    ['no list (an older server): all three', { openPreview: true }, ['member', 'coach', 'admin']],
+    ['an empty list: none', { openPreview: true, openPreviewWorkspaces: [] }, []],
+    ['a list without admin (the shared link)', { openPreview: true, openPreviewWorkspaces: ['member', 'coach'] }, ['member', 'coach']],
+    ['a list with all three', { openPreview: true, openPreviewWorkspaces: ['member', 'coach', 'admin'] }, ['member', 'coach', 'admin']],
+    ['unknown names are not workspaces', { openPreview: true, openPreviewWorkspaces: ['admin', 'owner', 'client', 'Member', ' coach', 'dashboard', 7, null, ['member']] }, ['admin']],
+  ];
+  for (const [label, config, expected] of named) {
+    assert.deepEqual(portal.previewWorkspacesFrom(config), expected, `portal: ${label}`);
+    assert.deepEqual(app.previewWorkspacesFrom(config), expected, `app: ${label}`);
+    assert.deepEqual(APP_DOORS.filter((ws) => app.previewOpens(config, ws)), expected, `app, door by door: ${label}`);
+    assert.deepEqual(APP_DOORS.filter((ws) => portalOpens(config, ws)), expected, `portal, door by door: ${label}`);
+  }
+  // anything else a server could send in those two fields: the same answer from both, list and door
+  const lists: unknown[] = [undefined, [], ['member'], ['coach'], ['admin'], ['member', 'coach'], ['member', 'admin'], ['coach', 'admin'], ['admin', 'coach', 'member'], ['member', 'member'],
+    ['MEMBER'], ['owner'], [null], [0], [['admin']], 'member', 'member,coach', 'admin', null, 0, 1, true, false, {}, { 0: 'member', length: 1 }, { member: true }];
+  let compared = 0;
+  for (const list of lists) for (const flag of [true, false, undefined]) {
+    const config: Record<string, unknown> = {};
+    if (flag !== undefined) config.openPreview = flag;
+    if (list !== undefined) config.openPreviewWorkspaces = list;
+    const label = JSON.stringify(config);
+    assert.deepEqual(app.previewWorkspacesFrom(config), portal.previewWorkspacesFrom(config), label);
+    for (const ws of APP_DOORS) { assert.equal(app.previewOpens(config, ws), portalOpens(config, ws), `${label} ${ws}`); compared += 1; }
+    if (flag !== true) assert.deepEqual(APP_DOORS.filter((ws) => app.previewOpens(config, ws)), [], `nothing opens without the open preview: ${label}`);
+  }
+  assert.equal(compared, lists.length * 3 * 3);
+  for (const config of [null, undefined, 'member', 0, true, []]) {
+    assert.deepEqual(app.previewWorkspacesFrom(config), portal.previewWorkspacesFrom(config), `settings that are not an object: ${JSON.stringify(config)}`);
+    for (const ws of APP_DOORS) assert.equal(app.previewOpens(config, ws), false);
+  }
+  // the reading itself is the portal's, statement for statement
+  const reading = (file: string) => { const s = fs.readFileSync(path.join(PLATFORM_ROOT, file), 'utf8'); const a = s.indexOf('export function previewWorkspacesFrom('); assert.ok(a >= 0, file); return s.slice(a, s.indexOf('\n}\n', a) + 3); };
+  assert.equal(reading('apps/mobile/src/lib/openPreview.ts'), reading('apps/dashboard/src/lib/openPreview.ts'));
+  assert.equal(reading('apps/mobile/src/lib/openPreview.ts').trimEnd().split('\n').length, 6, 'the whole function was compared');
+  // what the servers of this file really send to the app: both read the server's own list from it
+  for (const [h, label] of [[previewAll, 'unset'], [previewNarrow, 'member,coach'], [helpersOn, 'no open preview']] as const) {
+    const sent = (await client(h.app).get('/api/public/config', APP)).json;
+    assert.deepEqual(APP_DOORS.filter((ws) => app.previewOpens(sent, ws)), h.config.openPreviewWorkspaces, `app: ${label}`);
+    assert.deepEqual(APP_DOORS.filter((ws) => portalOpens(sent, ws)), h.config.openPreviewWorkspaces, `portal: ${label}`);
+  }
+});
+
+test('the app, a staff build: it asks for a session by itself only where the server opens one (start, sign-out, the door), whatever the list', async () => {
+  const app = await appRules();
+  const remembered: Array<AppDoor | null> = [null, 'member', 'coach', 'admin'];
+  // the door, against the servers of this file: where the rule says "opens", the server gives the app a bearer session
+  // of that workspace; where it does not, the app draws the form and never asks (asking is the refusal the old build
+  // showed as "Bioptime did not open")
+  const older = (sent: Record<string, unknown>) => { const alone = { ...sent }; delete alone.openPreviewWorkspaces; return alone; }; // an older server sends the boolean alone
+  let opened = 0, refused = 0;
+  for (const [h, label, read] of [[previewAll, 'unset', (c: Record<string, unknown>) => c], [previewAll, 'unset, read without the list', older], [previewNarrow, 'member,coach', (c: Record<string, unknown>) => c]] as const) {
+    const sent = read((await client(h.app).get('/api/public/config', APP)).json);
+    for (const ws of APP_DOORS) {
+      const r = await client(h.app).post('/api/auth/open-preview', { workspace: ws }, APP);
+      if (app.previewOpens(sent, ws)) {
+        assert.equal(r.status, 200, `${label} ${ws}: ${JSON.stringify(r.json)}`);
+        assert.equal((r.json.user as { email: string }).email, OPEN_PREVIEW_ACCOUNTS[ws], `${label}: ${ws}`);
+        assert.ok((r.json.session as { token?: string }).token, `${label} ${ws}: the app gets its bearer token`);
+        opened += 1;
+      } else {
+        assert.deepEqual([r.status, r.json.error?.code], [403, 'OPEN_PREVIEW_WORKSPACE_OFF'], `${label}: ${ws}`);
+        refused += 1;
+      }
+    }
+  }
+  assert.deepEqual([opened, refused], [8, 1], 'all three twice, member and coach once; the administrator door refused once');
+  // a cold start (or a session the server ended) and a chosen sign-out, for every list a server can send and every
+  // sign-in remembered on the device: the workspace the app asks for is one the list opens, or the app asks for none
+  const lists: Array<AppDoor[] | undefined> = [undefined, [], ['member'], ['coach'], ['admin'], ['member', 'coach'], ['member', 'admin'], ['coach', 'admin'], ['member', 'coach', 'admin']];
+  let checked = 0;
+  for (const list of lists) {
+    const sent = list ? { openPreview: true, openPreviewWorkspaces: list } : { openPreview: true };
+    const label = `openPreviewWorkspaces: ${list ? JSON.stringify(list) : '(absent)'}`;
+    for (const at of remembered) for (const [what, ws] of [['start', app.previewOnStart(sent, at)], ['sign-out', app.previewAfterSignOut(sent, at)]] as const) {
+      if (ws !== null) assert.ok(app.previewOpens(sent, ws), `${label}, ${what}, remembered ${at}: asks for ${ws}`);
+      checked += 1;
+    }
+    for (const ws of APP_DOORS) {
+      // a workspace the server keeps a sign-in for: never asked for at a start, and still remembered after its sign-out
+      if (!app.previewOpens(sent, ws)) assert.deepEqual([app.previewOnStart(sent, ws), app.previewForgets(sent, ws)], [null, false], `${label}: ${ws}`);
+      // a workspace it opens: the remembered one opens again at a start
+      else assert.equal(app.previewOnStart(sent, ws), ws, `${label}: ${ws}`);
+    }
+  }
+  assert.equal(checked, lists.length * remembered.length * 2);
+  // a server that opens all three behaves as before the list existed: the remembered workspace (the member's before any
+  // choice) at a start, the same workspace again after a sign-out
+  for (const sent of [{ openPreview: true }, { openPreview: true, openPreviewWorkspaces: ['member', 'coach', 'admin'] }]) for (const at of remembered) {
+    assert.deepEqual([app.previewOnStart(sent, at), app.previewAfterSignOut(sent, at), app.previewForgets(sent, at)], [at ?? 'member', at ?? 'member', false]);
+  }
+  // without the open preview the app asks for nothing at all (the server would answer 404)
+  const off = (await client(helpersOn.app).get('/api/public/config', APP)).json;
+  assert.ok(!('openPreview' in off));
+  for (const at of remembered) assert.deepEqual([app.previewOnStart(off, at), app.previewAfterSignOut(off, at), app.previewForgets(off, at)], [null, null, false]);
+  assert.equal((await client(helpersOn.app).post('/api/auth/open-preview', { workspace: 'member' }, APP)).status, 404);
+});
+
+test('the app on a server set up like the hosted one (member,coach; staff helpers off): two doors open, the administrator signs in with the password and the authenticator code', async () => {
+  const hosted = keep(await makeApp({ env: { OPEN_PREVIEW: '1', OPEN_PREVIEW_WORKSPACES: 'member,coach', DEMO_STAFF_HELPERS: '0' } }));
+  const app = await appRules();
+  const sent = (await client(hosted.app).get('/api/public/config', APP)).json;
+  assert.deepEqual([sent.openPreview, sent.openPreviewWorkspaces], [true, ['member', 'coach']]);
+  // the rules on what this server sends: the chooser first, the member and coach doors open, the administrator's is a form
+  assert.equal(app.previewNarrowed(sent), true);
+  assert.equal(app.previewOnStart(sent, null), null, 'a first start asks for no session: the chooser');
+  assert.deepEqual(APP_DOORS.map((ws) => app.previewOpens(sent, ws)), [true, true, false]);
+  assert.deepEqual(APP_DOORS.map((ws) => app.previewOnStart(sent, ws)), ['member', 'coach', null], 'a later start: the remembered door opens again, the administrator gets the form');
+  assert.deepEqual(APP_DOORS.map((ws) => app.previewAfterSignOut(sent, ws)), [null, null, null], 'a sign-out is a plain one');
+  assert.deepEqual(APP_DOORS.map((ws) => app.previewForgets(sent, ws)), [true, true, false], 'the chooser comes after leaving an open workspace; the administrator sign-in stays remembered');
+  // the member and coach doors: one request each, a bearer session of the prepared account
+  for (const ws of ['member', 'coach'] as const) {
+    const opened = await client(hosted.app).post('/api/auth/open-preview', { workspace: ws }, APP);
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    assert.equal((opened.json.user as { email: string }).email, OPEN_PREVIEW_ACCOUNTS[ws]);
+    const c = client(hosted.app); c.useBearer((opened.json.session as { token: string }).token);
+    assert.equal(((await c.get('/api/auth/me')).json.user as { role: string }).role, ws);
+  }
+  // the administrator door: the form's first step asks for the code and names no preview helper; the second signs in
+  const before = count(hosted, STAFF_SESSIONS);
+  const first = await client(hosted.app).post('/api/auth/login', { email: DEMO.admin, password: DEMO_PASSWORDS.admin, workspace: 'admin' }, APP);
+  assert.deepEqual([first.status, first.json.error?.code], [401, 'MFA_REQUIRED']);
+  assert.ok(!/previewCodePath/.test(first.text), 'no "Fill in the preview code" on this server');
+  assert.equal(count(hosted, STAFF_SESSIONS), before, 'the password alone opens nothing');
+  const second = await client(hosted.app).post('/api/auth/login', { email: DEMO.admin, password: DEMO_PASSWORDS.admin, workspace: 'admin', mfaCode: totpCode(DEMO_MFA_SECRET) }, APP);
+  assert.equal(second.status, 200, JSON.stringify(second.json));
+  assert.equal((second.json.user as { role: string }).role, 'admin');
+  const session = second.json.session as { token?: string; kind: string };
+  assert.equal(session.kind, 'mobile');
+  const admin = client(hosted.app); admin.useBearer(session.token!);
+  assert.equal((await admin.get('/api/auth/me')).status, 200);
+  assert.equal((await admin.get('/api/admin/integrations')).status, 200, 'the administrative portal answers the app');
+  // signing out ends that session; the administrator's door is a form again (the preview still refuses it)
+  assert.equal((await admin.post('/api/auth/logout', {}, APP)).status, 200);
+  assert.equal((await admin.get('/api/auth/me')).status, 401);
+  assert.equal((await client(hosted.app).post('/api/auth/open-preview', { workspace: 'admin' }, APP)).json.error?.code, 'OPEN_PREVIEW_WORKSPACE_OFF');
+});
+
 /* ---------------- DEMO_STAFF_HELPERS ---------------- */
 
 test('config: DEMO_STAFF_HELPERS takes 0 or 1 (unset = on) and is never on outside demo mode', () => {

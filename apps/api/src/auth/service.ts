@@ -322,10 +322,22 @@ export function resetPassword(ctx: Ctx, token: string, password: string): UserRo
   });
 }
 
+/** A wrong current password counts toward the account's lockout exactly as a wrong sign-in password does (signIn above):
+ *  five lock the account for ten minutes, here and at sign-in, and a right one clears the count. Only a session of the
+ *  account itself reaches this, so the lockout is never easier to cause here than at sign-in, which needs only the
+ *  email; and a session left open cannot be used to guess the password faster than the sign-in page allows. */
 export function changePassword(ctx: Ctx, userId: string, current: string, next: string, keepSessionId?: string): void {
   const user = getUser(ctx, userId);
-  if (!user || !verifyPassword(current, user.password_hash)) throw errors.unauthorised('Your current password is not right.', 'INVALID_CREDENTIALS');
-  ctx.db.update('users', userId, { password_hash: hashPassword(next), updated_at: ctx.now() });
+  if (user?.locked_until && user.locked_until > ctx.now()) throw errors.tooMany('Too many attempts. Try again in a few minutes.');
+  if (!user || !verifyPassword(current, user.password_hash)) {
+    if (user) {
+      const failed = user.failed_logins + 1;
+      ctx.db.update('users', user.id, { failed_logins: failed, locked_until: failed >= MAX_FAILED ? addMinutes(ctx.now(), LOCK_MINUTES) : null, updated_at: ctx.now() });
+      audit(ctx, 'auth.password_change_failed', { type: 'user', id: user.id }, null, { failed });
+    }
+    throw errors.unauthorised('Your current password is not right.', 'INVALID_CREDENTIALS');
+  }
+  ctx.db.update('users', userId, { password_hash: hashPassword(next), failed_logins: 0, locked_until: null, updated_at: ctx.now() });
   revokeAllSessions(ctx, userId, keepSessionId);
   audit(ctx, 'auth.password_changed', { type: 'user', id: userId });
 }

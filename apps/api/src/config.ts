@@ -25,6 +25,11 @@ function loadDotEnv(file: string): Record<string, string> {
   return out;
 }
 
+/** Folder settings whose empty value would resolve to apps/api itself, and serve it as the website, the portal or the
+ *  exercise media: an empty value, or one of spaces only, counts as not set, wherever it is given
+ *  (api/hosted/environment.ts removes the same ones under a profile). */
+const FOLDERS_NEVER_EMPTY = ['WEBSITE_DIR', 'DASHBOARD_DIR', 'EXERCISE_MEDIA_DIR'];
+
 const schema = z.object({
   BIOPTIME_MODE: z.enum(['demo', 'development', 'production']).default('demo'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -111,7 +116,31 @@ const schema = z.object({
   // pointer to it (previewCodePath). Members and coaches keep theirs. Unset (or empty, or '1') = on, as before. Outside
   // demo mode none of these helpers exists, whatever this says.
   DEMO_STAFF_HELPERS: z.string().trim().default(''),
+  // The preview gate (api/http/previewGate.ts): one shared password in front of everything this server answers, for a
+  // demo on a public address. Unset, empty or only spaces = no gate. Set, it must be at least 12 characters long or the
+  // server does not start (GATE_PASSWORD_MIN below says why). A visitor gives it on the gate's own page (a cookie
+  // follows); the phone app and scripts send it with the user name PREVIEW_GATE_USER as HTTP Basic credentials, in
+  // X-Bioptime-Gate or Authorization.
+  PREVIEW_GATE_PASSWORD: z.string().trim().default(''),
+  PREVIEW_GATE_USER: z.string().trim().default('bioptime'),
+  // The host-name guard (api/http/hostGuard.ts): the host:port values this server answers to, comma separated, for
+  // example 127.0.0.1:3817,localhost:3817. A request whose Host header is not one of them gets 421. The desktop profile
+  // sets it (api/hosted/environment.ts). Unset or empty = every host name is answered, as before.
+  ALLOWED_HOSTS: z.string().trim().default(''),
 });
+
+/** The shortest preview password the server takes. The gate takes ten wrong passwords from each address (an IPv6
+ *  address by its /64 network) in ten minutes and keeps count of 10,000 addresses at once, so someone guessing from
+ *  thousands of networks can try about 100,000 passwords in ten minutes. A short or common password falls to that; a
+ *  long one, best a few random words, does not. That count is the only limit across addresses: while it is full, the
+ *  gate refuses every address it does not hold, a minute at a time and the right password included, which shuts out
+ *  the phone app (it sends the password with every request) and browsers without the gate cookie until entries run
+ *  out (api/http/previewGate.ts WrongAttempts). A tighter limit would shut out the testers sooner, so the length is
+ *  what stops the guessing. */
+export const GATE_PASSWORD_MIN = 12;
+
+/** One entry of ALLOWED_HOSTS: a host name or an address (IPv6 in square brackets), then an optional port. */
+const ALLOWED_HOST = /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::\d{1,5})?$/;
 
 /** The workspaces the open preview knows (api/auth/openPreview.ts OPEN_PREVIEW_ACCOUNTS has one account for each). */
 export const OPEN_PREVIEW_WORKSPACE_NAMES = ['member', 'coach', 'admin'] as const;
@@ -139,6 +168,10 @@ export type Config = z.infer<typeof schema> & {
   /** The demo helpers that hand out a credential, code or token serve administrator and owner accounts too: demo mode with
    *  DEMO_STAFF_HELPERS unset (or 1). False outside demo mode, where those helpers do not exist. */
   demoStaffHelpers: boolean;
+  /** The preview gate's user name and password while PREVIEW_GATE_PASSWORD is set; null = no gate (api/http/previewGate.ts). */
+  previewGate: { user: string; password: string } | null;
+  /** ALLOWED_HOSTS as a list, in lower case; empty = the host-name guard is off (api/http/hostGuard.ts). */
+  allowedHosts: string[];
   /** Google OAuth client IDs by platform (only those set). */
   googleClientIds: { web?: string; ios?: string; android?: string };
   /** Every audience an Apple identity token may name: the app's bundle IDs and the Services ID (web and Android). */
@@ -147,7 +180,8 @@ export type Config = z.infer<typeof schema> & {
 
 export function loadConfig(overrides: Partial<Record<keyof z.infer<typeof schema>, string>> = {}): Config {
   const fromFile = { ...loadDotEnv(path.join(PLATFORM_ROOT, '.env')), ...loadDotEnv(path.join(API_ROOT, '.env')) };
-  const merged: Record<string, string | undefined> = { ...fromFile, ...process.env, ...overrides };
+  const withoutEmptyFolders = (vars: Record<string, string | undefined>) => Object.fromEntries(Object.entries(vars).filter(([name, value]) => !(FOLDERS_NEVER_EMPTY.includes(name) && typeof value === 'string' && !value.trim())));
+  const merged: Record<string, string | undefined> = { ...withoutEmptyFolders(fromFile), ...withoutEmptyFolders(process.env), ...withoutEmptyFolders(overrides) };
   const parsed = schema.safeParse(merged);
   if (!parsed.success) {
     throw new Error('Invalid configuration: ' + parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
@@ -168,11 +202,25 @@ export function loadConfig(overrides: Partial<Record<keyof z.infer<typeof schema
   const openPreviewWorkspaces: OpenPreviewWorkspaceName[] = !openPreview ? [] : listed.length ? OPEN_PREVIEW_WORKSPACE_NAMES.filter((w) => listed.includes(w)) : [...OPEN_PREVIEW_WORKSPACE_NAMES];
   if (!['', '0', '1'].includes(c.DEMO_STAFF_HELPERS)) throw new Error(`DEMO_STAFF_HELPERS=${c.DEMO_STAFF_HELPERS} is not understood: set DEMO_STAFF_HELPERS=0 to withhold the demo helpers (reset and verification tokens, authenticator codes) of administrator and owner accounts, or leave it unset`);
   const demoStaffHelpers = c.BIOPTIME_MODE === 'demo' && c.DEMO_STAFF_HELPERS !== '0';
+  // the preview gate: a password too short to keep anyone out stops the start, and no message ever repeats the password.
+  // Both values are kept in one Unicode form, as they are compared (api/http/previewGate.ts)
+  const gatePassword = c.PREVIEW_GATE_PASSWORD.normalize('NFKC').trim();
+  const gateUser = c.PREVIEW_GATE_USER.normalize('NFKC').trim() || 'bioptime';
+  if (gatePassword && [...gatePassword].length < GATE_PASSWORD_MIN) throw new Error(`PREVIEW_GATE_PASSWORD is shorter than ${GATE_PASSWORD_MIN} characters: choose a longer preview password (a few random words), or leave it empty to run without the preview gate`);
+  if (gatePassword && /[\u0000-\u001f\u007f]/.test(gatePassword)) throw new Error('PREVIEW_GATE_PASSWORD contains a line break, a tab or another control character: set it again as one line of plain text');
+  if (gatePassword && /[:\u0000-\u001f\u007f]/.test(gateUser)) throw new Error('PREVIEW_GATE_USER must not contain a colon or a control character (the name and the password travel together as name:password)');
+  // the host-name guard: exact host:port values only, so a typing mistake stops the start instead of opening the guard
+  const allowedHosts = [...new Set(c.ALLOWED_HOSTS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  const unknownHosts = allowedHosts.filter((h) => !ALLOWED_HOST.test(h));
+  if (unknownHosts.length) throw new Error(`ALLOWED_HOSTS=${c.ALLOWED_HOSTS} is not understood (${unknownHosts.join(', ')}): list the host names this server answers to as host:port, separated by commas (for example 127.0.0.1:3817,localhost:3817), or leave it unset to answer every host name`);
+  if (c.ALLOWED_HOSTS && !allowedHosts.length) throw new Error(`ALLOWED_HOSTS=${c.ALLOWED_HOSTS} names no host: list host:port values (for example 127.0.0.1:3817,localhost:3817), or leave it unset to answer every host name`);
   // demo mode echoes activation and reset links in responses so the demo can be driven without email; that is only ever a
-  // loopback convenience, so a server reachable from other machines must say which mode it runs in
+  // loopback convenience, so a server reachable from other machines must say which mode it runs in. The hosted profile
+  // (api/hosted.ts) chooses a public address on purpose and says in its own start-up block what is open, so the
+  // warning is left out there
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(c.HOST);
   if (merged.BIOPTIME_MODE === undefined && !loopback) throw new Error(`HOST=${c.HOST} is reachable from other machines: set BIOPTIME_MODE explicitly (development or production; demo returns sign-in links in responses)`);
-  if (c.BIOPTIME_MODE === 'demo' && !loopback) console.warn(`[config] demo mode on HOST=${c.HOST}: activation and reset links are returned in API responses; use development or production for anything shared`);
+  if (c.BIOPTIME_MODE === 'demo' && !loopback && process.env.BIOPTIME_PROFILE?.trim() !== 'hosted') console.warn(`[config] demo mode on HOST=${c.HOST}: activation and reset links are returned in API responses; use development or production for anything shared`);
   if (isProduction) {
     const weak = ['SESSION_SECRET', 'TOKEN_SECRET', 'PAYMENT_WEBHOOK_SECRET', 'LABSTACK_WEBHOOK_VALUE'].filter((k) => String((c as Record<string, unknown>)[k]).includes('demo') || String((c as Record<string, unknown>)[k]).includes('change-me'));
     if (weak.length) throw new Error(`production refuses placeholder secrets: ${weak.join(', ')}`);
@@ -201,6 +249,8 @@ export function loadConfig(overrides: Partial<Record<keyof z.infer<typeof schema
     openPreview,
     openPreviewWorkspaces,
     demoStaffHelpers,
+    previewGate: gatePassword ? { user: gateUser, password: gatePassword } : null,
+    allowedHosts,
     googleClientIds: { ...(c.GOOGLE_SIGN_IN_WEB_CLIENT_ID ? { web: c.GOOGLE_SIGN_IN_WEB_CLIENT_ID } : {}), ...(c.GOOGLE_SIGN_IN_IOS_CLIENT_ID ? { ios: c.GOOGLE_SIGN_IN_IOS_CLIENT_ID } : {}), ...(c.GOOGLE_SIGN_IN_ANDROID_CLIENT_ID ? { android: c.GOOGLE_SIGN_IN_ANDROID_CLIENT_ID } : {}) },
     appleAudiences: [...new Set([...c.APPLE_SIGN_IN_BUNDLE_IDS.split(',').map((s) => s.trim()).filter(Boolean), ...(c.APPLE_SIGN_IN_SERVICES_ID ? [c.APPLE_SIGN_IN_SERVICES_ID] : [])])],
   };

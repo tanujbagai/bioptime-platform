@@ -10,6 +10,7 @@ import { enforceOpenPreview, openPreviewNote, openPreviewRestriction } from '../
 
 declare module 'fastify' {
   interface FastifyRequest { ctx: Ctx; rawBody?: string }
+  interface FastifyContextConfig { bioptimeDef?: object }
 }
 
 export type Handler = (req: FastifyRequest, reply: FastifyReply) => unknown;
@@ -49,15 +50,21 @@ export function def(app: FastifyInstance, meta: RouteMeta & { rateLimit?: { max:
   // /admin/members/:id… acts only on member accounts and /admin/coaches/:id… only on coach accounts, checked after the
   // permission so that the answer never tells a caller without it which role an id has
   const target = /^\/admin\/members\/:id(\/|$)/.test(meta.path) ? 'member' : /^\/admin\/coaches\/:id(\/|$)/.test(meta.path) ? 'coach' : null;
+  const callerMayUse = (req: FastifyRequest) => {
+    guard(req.ctx, meta.auth, { allowWithoutMfa: meta.allowWithoutMfa });
+    if (meta.feature) requireFeature(req.ctx, meta.feature); // a module's route answers FEATURE_DISABLED while its flag is off (or the caller is outside its audience)
+    if (meta.permission) requirePermission(req.ctx, meta.permission); // granular check on top of the role
+  };
   app.route({
     method: meta.method,
     url: meta.path,
     config: { ...(meta.rateLimit ? { rateLimit: meta.rateLimit } : {}), bioptimeDef: DEF_MARK },
-    ...(meta.bodyLimit ? { bodyLimit: meta.bodyLimit } : {}),
+    // a route that takes a larger body than the server's 1 MiB (a photo, an attachment, an import) checks its caller
+    // before the body is read: someone who may not use it never has megabytes held for them (review findings HC-A-01
+    // and HC-OPS-01; the bodies held at once are bounded in api/http/bodyBudget.ts). The handler checks again
+    ...(meta.bodyLimit ? { bodyLimit: meta.bodyLimit, preParsing: async (req: FastifyRequest) => { callerMayUse(req); } } : {}),
     handler: async (req, reply) => {
-      guard(req.ctx, meta.auth, { allowWithoutMfa: meta.allowWithoutMfa });
-      if (meta.feature) requireFeature(req.ctx, meta.feature); // a module's route answers FEATURE_DISABLED while its flag is off (or the caller is outside its audience)
-      if (meta.permission) requirePermission(req.ctx, meta.permission); // granular check on top of the role
+      callerMayUse(req);
       if (target) {
         const id = (req.params as Record<string, string | undefined>).id;
         const u = id ? req.ctx.db.get<{ role: string }>('SELECT role FROM users WHERE id = ?', [id]) : undefined;

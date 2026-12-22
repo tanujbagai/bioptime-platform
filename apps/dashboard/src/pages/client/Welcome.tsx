@@ -1,11 +1,14 @@
 /* Web onboarding, the same five steps the app and the old account page send: profile, goals, programme info,
    how it works, consents. The last step activates the account. Health-data consent is required: Bioptime cannot run
-   a programme without it; the other consents are the member's choice and can be changed later under Profile. */
+   a programme without it; the other consents are the member's choice and can be changed later under Profile.
+   An address still to confirm is said with where its link is (lib/confirmEmail.ts: the email, or on a server that sends
+   none the website's confirmation page or the outbox), and a demonstration lets setup finish first, as its server does. */
 import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useNavigate } from '../../lib/nav';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { confirmLinkFrom } from '../../lib/confirmEmail';
 import { todayIst } from '../../lib/format';
 import { Alert, Button, Card, CardHead, Field, Input, Skeleton, useApi, errorText } from '../../ui';
 
@@ -26,6 +29,7 @@ export function Welcome() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const d = me.data as any;
+  const confirmLink = confirmLinkFrom(config.data);
   useEffect(() => { if (d?.member?.city && !city) setCity(d.member.city); }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
   if (me.error) return <Alert kind="error">{me.error}</Alert>;
   if (!d) return <Skeleton rows={6} />;
@@ -44,7 +48,7 @@ export function Welcome() {
   };
   return <div className="stack">
     <div className="pageHead"><div><h1>Welcome, {(d.member?.name || user?.name || '').split(' ')[0]}.</h1><p className="sub">A few details, your goals and your choices about health data. It takes a minute, and everything here can be changed later under Profile.</p></div></div>
-    {d.member?.state === 'pending_verification' && <Alert kind="warning" title="Confirm your email first">Use the link in the email we sent. Setup continues once the address is confirmed.</Alert>}
+    {d.member?.state === 'pending_verification' && confirmLink && <Alert kind="warning" title={d.demo ? 'Confirm your email' : 'Confirm your email first'}>{confirmLink === 'email' ? 'Use the link in the email we sent.' : confirmLink === 'page' ? <>This server sends no email: get your confirmation link on the <a className="bp-link" href="/verify">confirmation page</a>.</> : 'This server sends no email: the people who run it can find your confirmation link in its outbox.'} {d.demo ? 'In this demonstration you can finish setting up first.' : 'Setup continues once the address is confirmed.'}</Alert>}
     <form onSubmit={submit} className="grid">
       <div className="span6"><Card><CardHead eyebrow="1" title="About you" /><div className="form">
         <Field label="City" optional hint="Your coach sees it unless Bioptime switches it off; the laboratory uses your full address only when you book."><Input value={city} onChange={(e) => setCity(e.target.value)} autoComplete="address-level2" maxLength={80} /></Field>

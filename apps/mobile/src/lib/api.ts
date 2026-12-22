@@ -1,8 +1,9 @@
 /* The one place the app talks to the Bioptime API. Bearer token (kept in the device's secure store), the client header
    the server requires, JSON in and out, and one error type the screens can reason about. */
 import * as SecureStore from 'expo-secure-store';
-import { apiBaseSync, CLIENT_HEADER, gateHeaders, loadApiBase, SERVER_OVERRIDE_ALLOWED } from './config';
+import { apiBaseSync, CLIENT_HEADER, gateHeaders, loadApiBase, SERVER_OVERRIDE_ALLOWED, STAFF_APP } from './config';
 import { clearCache } from './cache';
+import { retryAfterMs } from './retryAfter';
 
 const TOKEN_KEY = 'bp_token';
 let token: string | null | undefined;
@@ -13,6 +14,8 @@ export class ApiError extends Error {
   status: number;
   code: string;
   details: unknown;
+  /** How long the server asked to wait before trying again (its Retry-After, sent with every 429), or null. */
+  retryAfterMs: number | null = null;
   constructor(status: number, body: unknown) {
     const e = (body && typeof body === 'object' && 'error' in body ? (body as { error: { code?: string; message?: string; details?: unknown } }).error : null) ?? {};
     super(e.message ?? (status === 0 ? 'The Bioptime service could not be reached.' : `Something went wrong (${status}).`));
@@ -61,6 +64,12 @@ let onUnreachable: (() => void) | null = null;
  *  for the shared link's new address in builds that read one (lib/config findServer). */
 export function setUnreachableHandler(fn: (() => void) | null): void { onUnreachable = fn; }
 
+/** The session token each answer's request carried (null for none): refused() reads it. */
+const sentWith = new WeakMap<Response, string | null>();
+/** The answers to a sign-in attempt (POST /auth/login). Its 401s (the authenticator code still needed, or not right)
+ *  refuse the attempt and say nothing of the session the device holds: the server's sign-in asks for none. */
+const signInAnswers = new WeakSet<Response>();
+
 /** How long a request may wait for an answer. Only lib/auth's reachability probe (GET /public/config at a cold start,
  *  and its quiet re-checks while nothing answers) asks for less, so the splash never waits out this limit. */
 export const REQUEST_TIMEOUT_MS = 20000;
@@ -76,15 +85,35 @@ async function send(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: s
   const url = `${apiBaseSync()}/api${path}`;
   const headers: Record<string, string> = { Accept: accept, 'X-Bioptime-Client': CLIENT_HEADER, ...gateHeaders(url) };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const sent = token ?? null;
+  if (sent) headers.Authorization = `Bearer ${sent}`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    return await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal });
+    const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal });
+    sentWith.set(res, sent);
+    if (method === 'POST' && path === '/auth/login') signInAnswers.add(res);
+    return res;
   } catch {
     onUnreachable?.();
     throw new ApiError(0, null);
   } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Ends a session this device does not keep (a staff build's: an open-preview answer that came after something changed
+ *  on the device, or the session a new one replaced on the device: lib/auth): POST /auth/logout to `at`, the address
+ *  the request went to, with that session's own token. The device's session token is never sent, and nothing on the
+ *  device changes: no cookies (`omit`), no handler is told, nothing is stored or cleared. Any failure is ignored: the
+ *  session then ends on the server when it expires. */
+export async function endSessionAt(at: string, sessionToken: string): Promise<void> {
+  const url = `${at}/api/auth/logout`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    await fetch(url, { method: 'POST', headers: { Accept: 'application/json', 'X-Bioptime-Client': CLIENT_HEADER, ...gateHeaders(url), 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` }, body: '{}', credentials: 'omit', signal: ctrl.signal });
+  } catch { /* the server was not reached: the session ends there when it expires */ } finally {
     clearTimeout(timer);
   }
 }
@@ -96,8 +125,15 @@ async function refused(res: Response, json: unknown, text = ''): Promise<ApiErro
   if (notFromServer(res, json, text)) return unreached(); // a gateway's or tunnel's page: the server was not reached
   if (res.status >= 500 && !isApiErrorBody(json)) onUnreachable?.(); // an error page from something in front of the server (a tunnel that has gone)
   const deadSession = res.status === 401 && (json as { error?: { code?: string } } | null)?.error?.code !== 'INVALID_CREDENTIALS'; // a wrong current password (password change) is a 401 on a live session
-  if (deadSession && token) { await setToken(null); await clearCache(); onUnauthorised?.(); } // a dead session takes its cached health data with it
-  return new ApiError(res.status, json);
+  // a staff build: only an answer to the session the device holds now ends it. A new session (a door, a sign-in) ends
+  // the one it replaces on the server (lib/auth start), so a late 401 to a request that still carried it says nothing
+  // about the new one; nor does a sign-in attempt's 401, so a sign-in form used over a session keeps that session until
+  // the new one replaces it (and ends it). The client app reads every such 401 as before.
+  const forHeldSession = !STAFF_APP || (sentWith.get(res) === token && !signInAnswers.has(res));
+  if (deadSession && token && forHeldSession) { await setToken(null); await clearCache(); onUnauthorised?.(); } // a dead session takes its cached health data with it
+  const error = new ApiError(res.status, json);
+  error.retryAfterMs = retryAfterMs(res.headers.get('retry-after'));
+  return error;
 }
 
 function parseJson(text: string): unknown {

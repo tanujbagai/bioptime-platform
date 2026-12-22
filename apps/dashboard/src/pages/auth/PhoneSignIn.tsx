@@ -6,11 +6,16 @@
    message is sent and the page says so, never "we text". Shown while the switch phone_sign_in is on (GET /public/config
    features). Where the server names a preview helper in its answer (demo mode only: POST /auth/demo/phone-code, the
    number in the body, never in the URL), "Fill in the preview code" fetches the sign-in code of one of the prepared
-   members, like the authenticator helper on the administrators' sign-in. */
+   members, like the authenticator helper on the administrators' sign-in. The card is the page's main landmark and the
+   small print its footer, as on the sign-in page. "Sign in with email and password" leads to the form for a member's
+   own account (?account=own: where the open preview opens the member workspace, the plain member page would open the
+   shared sample account instead), and a member's `next` is followed as the sign-in page follows it (lib/ownAccount.ts
+   memberNext: into the member portal or to a page of the website, never into another workspace). */
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiRequestError } from '../../lib/api';
 import { ROLE_HOME, useAuth, type User } from '../../lib/auth';
+import { memberNext } from '../../lib/ownAccount';
 import { Alert, Button, Field, Input, Skeleton, useApi } from '../../ui';
 import { BrandMark3D, BrandScene } from '../../components/BrandMark3D';
 
@@ -20,7 +25,7 @@ function Frame({ children }: { children: React.ReactNode }) {
   return <div className="auth auth-client">
     <div className="authBg" aria-hidden="true"><span className="orb orbA" /><span className="orb orbB" /><span className="authGrid" /></div>
     <BrandScene variant="auth" tone="client" />
-    <div className="authLayout">
+    <main className="authLayout">
       <BrandMark3D className="authMark" hosted />
       <div className="authCard bp-card">
         <img className="authLogo" src="/portal/bioptime-lockup-horizontal-on-dark.svg" alt="Bioptime" />
@@ -29,8 +34,8 @@ function Frame({ children }: { children: React.ReactNode }) {
         <p className="small authLead">Sign in with a six-digit code for the mobile number you confirmed on your Bioptime account.</p>
         {children}
       </div>
-    </div>
-    <p className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Support</a></p>
+    </main>
+    <footer className="authFoot small">Bioptime offers general wellbeing guidance and coaching, not medical advice. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/contact">Support</a></footer>
   </div>;
 }
 
@@ -62,11 +67,12 @@ export function PhoneSignIn() {
   const [busy, setBusy] = useState(false);
   const nextParam = params.get('next');
   const next = nextParam && /^\/(?![\/\\])[\w\-./?=&%]*$/.test(nextParam) ? nextParam : null; // same-site paths only
-  const back = `/login/client${next ? `?next=${encodeURIComponent(next)}` : ''}`;
+  const back = `/login/client?account=own${next ? `&next=${encodeURIComponent(next)}` : ''}`;
 
   useEffect(() => {
     if (!user || user.role !== 'member') return;
-    if (next) { if (next.startsWith('/client')) nav(next, { replace: true }); else window.location.assign(next); return; }
+    const to = next ? memberNext(next, window.location.origin) : null;
+    if (to) { if ('app' in to) nav(to.app, { replace: true }); else window.location.assign(to.page); return; }
     nav(ROLE_HOME.member, { replace: true });
   }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
 

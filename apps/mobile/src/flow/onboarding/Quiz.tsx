@@ -248,12 +248,12 @@ export function Quiz({ steps, start, setup, nutritionOn, onDone, enter = true }:
         <T v="bodySm" color={fx.ink.a40} style={styles.tagsNote}>{nutritionOn ? 'Select all that apply; you can change them later. Diet tags also go to your nutrition profile.' : 'Select all that apply; you can change them later.'}</T>
       </View>;
       case 'place': return <View style={styles.form}>
-        <Field label="City"><Input value={a.profile.city ?? ''} onChangeText={setProfile('city')} autoComplete="postal-address-locality" /></Field>
+        <Field label="City"><Input value={a.profile.city ?? ''} onChangeText={setProfile('city')} maxLength={80} autoComplete="postal-address-locality" /></Field>
         <View style={styles.pair}>
-          <View style={styles.flex}><Field label="State"><Input value={a.profile.state ?? ''} onChangeText={setProfile('state')} autoComplete="postal-address-region" /></Field></View>
+          <View style={styles.flex}><Field label="State"><Input value={a.profile.state ?? ''} onChangeText={setProfile('state')} maxLength={80} autoComplete="postal-address-region" /></Field></View>
           <View style={styles.flex}><Field label="PIN code" error={pinOk ? null : PIN_HINT}><Input value={a.profile.pincode ?? ''} onChangeText={(v) => setProfile('pincode')(v.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" maxLength={6} autoComplete="postal-code" mono /></Field></View>
         </View>
-        <Field label="Address for home collections (optional)"><Input value={a.profile.address ?? ''} onChangeText={setProfile('address')} multiline style={styles.address} autoComplete="street-address" /></Field>
+        <Field label="Address for home collections (optional)"><Input value={a.profile.address ?? ''} onChangeText={setProfile('address')} multiline maxLength={400} style={styles.address} autoComplete="street-address" /></Field>
       </View>;
     }
   })();

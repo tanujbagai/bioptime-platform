@@ -31,6 +31,10 @@ import { assertStorageReady } from '../domain/files.js';
 import { madeByDef } from './route.js';
 import { OPEN_PREVIEW_RESTRICTED, OPEN_PREVIEW_WORKSPACES, endOpenPreviewSessions } from '../auth/openPreview.js';
 import { apiCacheControl, compressPayload, portalCacheControl, siteCacheControl, CACHE_DAY, CACHE_REVALIDATE } from './static-delivery.js';
+import { registerHostGuard } from './hostGuard.js';
+import { addressKey, registerPreviewGate } from './previewGate.js';
+import { SIGNED_LINKS, opensSignedLink } from './signedLinks.js';
+import { registerBodyBudget } from './bodyBudget.js';
 
 export const API_VERSION = '0.1.0';
 export const SESSION_COOKIE = 'bp_session';
@@ -50,7 +54,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const trustProxy = config.TRUST_PROXY === 'true' ? true : config.TRUST_PROXY ? config.TRUST_PROXY : false;
   // request logs never carry a sign-in token: ?token= values (activation and invitation pages) are redacted
   const logger = opts.logger ? { serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: redactTokens(r.url), host: r.hostname, remoteAddress: r.ip }) }, ...(opts.logStream ? { stream: opts.logStream } : {}) } : false;
-  const app = Fastify({ logger, trustProxy, bodyLimit: 1024 * 1024 });
+  // requestTimeout: a request must arrive whole within ten minutes, so a body that stops arriving gives back what it
+  // holds (bodyBudget.ts); minutes, because a 7.5 MB photo from a slow phone connection takes minutes. Fastify's own
+  // default, 0, waits for ever
+  const app = Fastify({ logger, trustProxy, bodyLimit: 1024 * 1024, requestTimeout: 10 * 60 * 1000 });
   // "is this an API request": decided on the routed path, never on the raw URL (percent-encoding could dodge a prefix test)
   const isApi = (req: { routeOptions?: { url?: string }; url: string }) => (req.routeOptions?.url ?? '').startsWith('/api/') || (req.routeOptions?.url ?? '') === '/api';
   app.decorate('services', services);
@@ -58,6 +65,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.decorate('db', db);
   app.decorateRequest('ctx', null as unknown as Ctx);
   app.decorateRequest('rawBody', undefined as unknown as string);
+
+  // the two request guards run before every other hook: the host-name guard first (ALLOWED_HOSTS, hostGuard.ts), then
+  // the preview gate (PREVIEW_GATE_PASSWORD, previewGate.ts). Each registers nothing while its variable is unset. The
+  // gate lets the phone app's document links through on their own (signedLinks.ts)
+  registerHostGuard(app, config.allowedHosts);
+  const previewGate = registerPreviewGate(app, config, Date.now, (method, url, nowMs) => opensSignedLink(method, url, config.TOKEN_SECRET, nowMs));
 
   // keep the raw JSON for webhook signature checks
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -73,7 +86,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 64 * 1024 }, (_req, body, done) => {
     try { done(null, Object.fromEntries(new URLSearchParams(body as string))); } catch (e) { done(e as Error); }
   });
-  await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) });
+  // the host's health check (GET or HEAD of exactly /api/health) is never counted: behind a proxy it shares an address
+  // with every visitor, and a host that got 429 from it would restart a healthy server
+  const isHealthCheck = (req: { method: string; url: string }) => (req.method === 'GET' || req.method === 'HEAD') && req.url.split('?')[0] === '/api/health';
+  // a refusal says how long to wait, from the limiter's own count, as Retry-After does in seconds: on a route limited
+  // per ten minutes that can be up to ten minutes. Callers are counted as the preview gate and the body allowance count
+  // them (previewGate.ts addressKey): by IPv4 address, and by the /64 network of an IPv6 address, which one customer
+  // holds whole, so that changing addresses inside it never starts a new count. Every route's own limit counts so too
+  await app.register(rateLimit, {
+    global: true, max: 600, timeWindow: '1 minute', allowList: (req) => config.RATE_LIMITS === 'off' || !isApi(req) || isHealthCheck(req),
+    keyGenerator: (req) => addressKey(req.ip),
+    errorResponseBuilder: (_req, limit) => new AppError('RATE_LIMITED', limit.statusCode, `Too many requests. Try again in ${waitWords(limit.ttl)}.`),
+  });
 
   const csp = readCsp(config.websiteDir);
   const portalPolicy = portalCsp(csp);
@@ -97,6 +121,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
   // text responses travel compressed (node's zlib; rules and exclusions in static-delivery.ts)
   app.addHook('onSend', async (req, reply, payload) => compressPayload(req, reply, payload, !isApi(req)));
+  // the preview gate's own headers come after the policies above, and its password form runs every hook of the app
+  previewGate?.finish();
 
   // who is calling: cookie (web) or bearer (mobile); state-changing cookie requests must carry the client header (CSRF)
   app.addHook('onRequest', async (req) => {
@@ -113,6 +139,9 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       throw new AppError('CSRF', 403, 'Missing X-Bioptime-Client header');
     }
   });
+  // the request bodies held at once, per address and in all (bodyBudget.ts): counted just before a body is read, after
+  // every onRequest check (host name, preview gate, session, rate limits), so a request one of them refused never counts
+  registerBodyBudget(app);
 
   // clean URLs for the website, as Cloudflare's html_handling does in production: /about.html -> /about, /x/index.html -> /x/
   // (or -> /x when the folder has no index of its own and x.html is the page, as blog/ beside blog.html: cr-m1)
@@ -176,6 +205,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   // those it opened for a workspace OPEN_PREVIEW_WORKSPACES no longer lists
   if (!config.openPreview) endOpenPreviewSessions({ db, config, actor: null, now: () => new Date().toISOString() });
   else endOpenPreviewSessions({ db, config, actor: null, now: () => new Date().toISOString() }, OPEN_PREVIEW_WORKSPACES.filter((w) => !config.openPreviewWorkspaces.includes(w)));
+  // the document links the preview gate lets through name their routes by address (signedLinks.ts): one moved without
+  // its entry would leave its documents behind the gate again, unseen, so the server does not start with the gate on
+  // and an entry that names no route
+  if (previewGate) {
+    const missing = Object.keys(SIGNED_LINKS).filter((p) => !app.hasRoute({ method: 'GET', url: p }));
+    if (missing.length) throw new Error(`preview gate: the document links it lets through name routes that do not exist (${missing.join(', ')}); update api/http/signedLinks.ts`);
+  }
   // the open preview switches routes off by their declared method and path (api/auth/openPreview.ts): one renamed without
   // its entry would silently stop being refused, so the server does not start with an entry that names no route
   if (config.openPreview) {
@@ -307,6 +343,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 /** Removes sign-in tokens from a URL before it is logged. */
 export function redactTokens(url: string): string { return url.replace(/([?&](?:token|code|key|id_token|pendingToken)=)[^&#]*/gi, '$1[redacted]'); }
 
+/** A rate limit's wait in words, in whole minutes rounded up from the seconds that Retry-After gives: "a minute",
+ *  "10 minutes". */
+function waitWords(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(Math.ceil(ms / 1000) / 60));
+  return minutes === 1 ? 'a minute' : `${minutes} minutes`;
+}
+
 /** A source map (.map), checked on the decoded path so a percent-encoded spelling is caught too. */
 function isSourceMap(p: string): boolean {
   let d = p;
@@ -324,6 +367,7 @@ const STATIC_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.map': 'application/json',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.html': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
 };
 
 function readCsp(websiteDir: string): string {

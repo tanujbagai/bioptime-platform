@@ -4,24 +4,67 @@ One backend, one database and one set of business rules behind four surfaces: th
 the admin workspace and the member mobile app. Everything here runs on a laptop in **demo mode**: synthetic people, a
 payment simulator, a stand-in laboratory and a notification outbox. Since 24 October 2026 no screen carries a demo or
 sample label (the owner's decision); the payment, receipt and laboratory screens each say plainly that they are
-simulated. Nothing is deployed.
+simulated. Nothing is deployed by itself: `docs/HOSTING.md` puts the demo on the internet, and the release workflow
+publishes the apps people install (see Downloads and hosting).
 
 ```
 platform/
   apps/api          Fastify + TypeScript API, SQLite (node:sqlite), migrations, seed, jobs, OpenAPI, tests
   apps/dashboard    The portal: member (/client), coach (/coach) and admin (/admin) workspaces and the three sign-in pages (/login/client, /login/coach, /login/admin); one Vite + React app served by the API from /portal/
   apps/mobile       Member app (Expo SDK 58, React Native, TypeScript), Android and iOS from one codebase
+  apps/desktop      Desktop app for Windows and macOS (Electron): the whole platform on the computer, or a Bioptime server
+  apps/home         The built-in site: the pages the server shows when the website folder is absent (hosted demo, desktop app)
   packages/domain   Shared rules and zod schemas (account states, order and lab status machines, entitlements, payloads)
   packages/design-system   Copies of the brand book tokens and components (source of truth: ~/Desktop/drive/brand/book)
   tools/            End-to-end checks in headless Chrome (e2e_dashboard.py, e2e_website.py, e2e_habits.py, e2e_modules.py,
                     e2e_growth.py), the portal motion check (check_portal_motion.py), visual baselines (visual_baseline.py)
                     and the app smoke scripts
-  docs/             DECISIONS.md (the policies the code applies), openapi.json, PRODUCTION_READINESS.md
+  docs/             openapi.json, PRODUCTION_READINESS.md, HOSTING.md (the hosted demo), DESKTOP.md (the desktop app),
+                    DOWNLOADS.md (installing the apps)
+  .github/          The workflows (.github/CI.md): checks, the Android and desktop builds, releases, the secret scan
+  Dockerfile, render.yaml   The hosted demo's image and its Render Blueprint (docs/HOSTING.md)
   .env.example      Every setting, with placeholders; copy to .env for anything other than the demo defaults
 ```
 
 The website itself lives in `~/Desktop/drive` (its own build and checks); the API serves it at `/` so one local origin
-carries all four surfaces.
+carries all four surfaces. A hosted demo and the desktop app have no such folder and show the built-in site in
+`apps/home` instead (`apps/home/README.md` says how to try it on a laptop).
+
+## Downloads and hosting
+
+GitHub Actions builds the apps people install and publishes them on the repository's Releases page
+(`.github/workflows/release.yml`; `.github/CI.md` explains every workflow). Each link fetches the file from the newest
+release:
+
+| File | For |
+|---|---|
+| [`Bioptime-android.apk`](https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-android.apk) | Android 7 or later: one app with the member app and the coach and administrator workspaces |
+| [`Bioptime-windows-x64-setup.exe`](https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-windows-x64-setup.exe) | The desktop app for Windows 10 or 11, 64-bit |
+| [`Bioptime-mac-arm64.dmg`](https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-mac-arm64.dmg) | The desktop app for a Mac with an Apple chip, macOS 13 or later |
+| [`Bioptime-mac-x64.dmg`](https://github.com/tanujbagai/bioptime-platform/releases/latest/download/Bioptime-mac-x64.dmg) | The desktop app for a Mac with an Intel processor, macOS 13 or later |
+| [`SHA256SUMS.txt`](https://github.com/tanujbagai/bioptime-platform/releases/latest/download/SHA256SUMS.txt) | The SHA-256 checksum of each file above |
+
+- **Installing:** `docs/DOWNLOADS.md`, written for people who are not developers. No file carries a publisher's
+  signature yet, so Android, Windows and macOS each warn before the first start.
+- **The Android app** is built from this repository's app, version 1.0.0 (version code 2). The earlier Bioptime app
+  2.16.0 (version code 30) was built from source that is not in this repository. A phone that has 2.16.0 must remove
+  it before this APK installs: this APK has a lower version number and another signature, so Android will not install
+  it over that one. Removing 2.16.0 deletes what that app kept on the phone.
+- **When a release appears:** after a push to `main` that changes the apps or the platform, once every file has been
+  built and checked. Until the first one, the links answer "Not Found". A pull request from a branch of this repository
+  that carries the label `preview-release` gets a pre-release called "Preview of pull request #<number>" instead,
+  which these links never fetch: its files are at
+  `https://github.com/tanujbagai/bioptime-platform/releases/download/preview-pr-<number>/<file name>`.
+- **The hosted demo:** `docs/HOSTING.md` puts it on Render's free plan, starting from
+  https://render.com/deploy?repo=https://github.com/tanujbagai/bioptime-platform (the link deploys the default branch,
+  so it works once `Dockerfile`, `.dockerignore` and `render.yaml` are there). On the free plan the demo sleeps after
+  15 minutes without visitors, and Render says waking takes about a minute. Then the demo prepares its data again:
+  measured here at a tenth of a processor, its address answered within about 2 seconds of a start with a "Starting"
+  page, and the demo was ready after 48 to 56 seconds. Its data starts afresh at every sleep, restart and deploy.
+- **The desktop app** (`apps/desktop`, `docs/DESKTOP.md`) shows either the whole platform running on the computer
+  itself, with invented data of its own, or a Bioptime server such as the hosted demo.
+- **The portal as an app:** the portal carries a web-app manifest, so Chrome and Edge offer to install it from an
+  `https://` address or from `localhost`, and it then opens in a window of its own (`docs/DOWNLOADS.md`).
 
 ## Requirements
 
@@ -77,7 +120,15 @@ Admin and owner use TOTP. In demo mode the secret is the fixed synthetic value i
 returns the current code. Both exist only when `BIOPTIME_MODE=demo`. Two-factor authentication is mandatory for
 administrators and owners: an account without an authenticator gets `MFA_ENROLMENT_REQUIRED` and enrols before anything
 else. Real owner accounts are made with `npm run create-owner -w @bioptime/api -- --email <email> --name "<name>"`, which
-takes no password (the owner sets it from a single-use link); see `docs/DECISIONS.md`.
+takes no password (the owner sets it from a single-use link); see `create-owner` in `apps/api/src/cli.ts`.
+
+**On a hosted demo** (`docs/HOSTING.md`) the member and coach accounts keep the passwords above, but the administrator
+and owner passwords above do not work: a hosted start replaces them, so that nobody signs in with a published one.
+`DEMO_ADMIN_PASSWORD`, set where the demo runs (10 to 200 characters, and not one of the passwords above), then opens
+the administrator and owner accounts, together with a code from an authenticator app that holds the key above; without
+it, administrator sign-in stays closed. A hosted start inside a checkout of this repository without `DATA_DIR` uses the
+checkout's own demo database, and so locks that database's administrator and owner accounts as well, until
+`npm run api:reset-demo`.
 
 The demo seed also switches phone sign-in on and confirms the seeded members' phone numbers (listed in `seed.ts`). No
 text message is sent: on the phone sign-in page, **Fill in the preview code** reads the code from
@@ -103,8 +154,8 @@ server and answers exactly as `/api/auth/login` (cookie for the web, token for t
 way in (new administrators, role changes, 2FA resets, staff and preview-account passwords, closing the preview
 accounts) answer `403 OPEN_PREVIEW_RESTRICTED`; everything else works. Any other mode with `OPEN_PREVIEW=1` refuses to
 start. To turn sign-in back on, unset `OPEN_PREVIEW` and restart: the route disappears (404) and the sessions the preview
-opened are signed out at that start. The audit of every admin route and the full list are in `docs/DECISIONS.md`
-("Open preview").
+opened are signed out at that start. The full list, with the message each refusal gives, is `OPEN_PREVIEW_RESTRICTED`
+in `apps/api/src/auth/openPreview.ts`.
 
 ### Environment
 
@@ -135,9 +186,18 @@ The API reads `platform/.env` (never committed) and then the process environment
 | `GOOGLE_SIGN_IN_WEB_CLIENT_ID`, `GOOGLE_SIGN_IN_IOS_CLIENT_ID`, `GOOGLE_SIGN_IN_ANDROID_CLIENT_ID` | empty | Sign in with Google for members: the owner's Google Cloud OAuth client IDs (public identifiers, returned by `GET /public/config`); Google is offered once any is set |
 | `APPLE_SIGN_IN_BUNDLE_IDS`, `APPLE_SIGN_IN_SERVICES_ID` | empty, empty | Sign in with Apple for members: the app's bundle IDs (comma list; the app's is `com.bioptime.app`, with Sign in with Apple enabled on it in the Apple Developer Program) and the Services ID for the web and Android flows. Apple is offered once either is set and Apple's signing keys can be fetched; with every default empty neither button is offered. Demo mode also offers the stand-in provider |
 | `JOBS_ENABLED`, `RATE_LIMITS`, `TRUST_PROXY` | `true`, `on`, empty | Background jobs in the server process; per-IP limits; which proxies may set `X-Forwarded-For` |
+| `PREVIEW_GATE_PASSWORD`, `PREVIEW_GATE_USER` | empty, `bioptime` | One shared password in front of everything the server answers except the health check (at least 12 characters; empty means no gate). The phone app sends the user name and password a tester types under Server (testers) |
+| `ALLOWED_HOSTS` | empty | The `host:port` values the server answers to (any other gets 421); empty means every host. The desktop app sets it |
 
 The app reads `EXPO_PUBLIC_API_BASE` and `EXPO_PUBLIC_ALLOW_SERVER_OVERRIDE` (see Mobile app). The end-to-end scripts read
 `BASE`, the server they drive.
+
+Three more variables are read only by the hosted and desktop entry point (`apps/api/src/hosted.ts`, bundled into
+`apps/api/dist/server.mjs` by `npm run api:bundle`), never by `npm run api` or `npm run api:start`: `BIOPTIME_PROFILE`
+(`hosted` or `desktop`), `DATA_DIR` (the one folder for the database, the uploads and the generated secrets, which are
+kept in `hosted-secrets.json` there; a hosted start without it uses `/data` when that can be written to, else
+`apps/api/data`) and `DEMO_ADMIN_PASSWORD` (see Demo accounts). `.env.example` and `docs/HOSTING.md` ("For
+developers") have the details.
 
 ## Modules
 
@@ -167,7 +227,8 @@ Coach and member conversations, plans, bookings and reports are core and never s
 | Growth (`growth`) | `0031_growth_referrals_flags.sql` (the switch), `0033_growth.sql` | none: visitors without an account use the website's `/discovery-call`, `/package-finder`, `/calculators`, `/corporate` and `/webinars` pages and the footer newsletter block | `/coach/discovery-calls` (name, goals and times of the calls assigned to the coach, never the email or phone); `/admin/growth/discovery-calls` (with an Offered times tab) and `/:id`, `/admin/growth/corporate` and `/:id`, `/admin/growth/newsletter`, an Overview card (`growth.manage`) |
 | Referrals (`referrals`) | `0031_growth_referrals_flags.sql` (the switch), `0034_referrals.sql` | `/client/refer` · `refer.tsx` (Me › Refer a friend); a referral code on registration (the website's `/register?ref=CODE`, the app's register screen) | `/admin/referrals` (`members.manage`) |
 
-What each module may show to whom, and why, is in `docs/DECISIONS.md` (Modules).
+Each module's descriptor (`apps/api/src/modules/<key>.ts`) describes what the module holds; each of its routes declares,
+through `def()` (`apps/api/src/http/route.ts`), the role, the permission and the switch it needs.
 
 ### Phone sign-in
 
@@ -273,7 +334,7 @@ There is no file numbered 0022 to 0024, 0027, 0028, 0030 or 0032.
 
 ```bash
 npm run typecheck                                   # api, dashboard, shared packages
-npm run api:test                                    # 438 unit and integration tests in 41 files (table below)
+npm run api:test                                    # the API's unit and integration tests, 76 files (results below)
 BASE=http://127.0.0.1:<port> /Library/Developer/CommandLineTools/usr/bin/python3 -I tools/e2e_dashboard.py   # coach, owner and member journeys through the three workspaces
 BASE=http://127.0.0.1:<port> /Library/Developer/CommandLineTools/usr/bin/python3 -I tools/e2e_website.py     # visitor to paid member
 BASE=http://127.0.0.1:<port> /Library/Developer/CommandLineTools/usr/bin/python3 -I tools/e2e_habits.py      # Habits: member, coach with and without sharing, owner
@@ -284,6 +345,7 @@ BASE=http://127.0.0.1:<port> /Library/Developer/CommandLineTools/usr/bin/python3
 cd ~/Desktop/drive && python3 tools/check_site.py   # the website's own suite (crawl, SEO, headers, 3 widths, contrast…)
 cd ~/Desktop/drive && python3 tools/check_motion3d.py   # the website's 3D and depth layer
 cd apps/mobile && npx tsc --noEmit                  # the app
+cd apps/desktop && npm test                         # the desktop app's unit tests (docs/DESKTOP.md)
 ```
 
 Every end-to-end script and `check_portal_motion.py` writes records or sessions, so each runs against a scratch server
@@ -326,6 +388,11 @@ Last runs reported on 24 October 2026, each against its own freshly seeded scrat
 `e2e_dashboard.py` 138 of 138, `e2e_website.py` 55 of 55, `e2e_habits.py` 28 of 28, `e2e_modules.py` 270 of 270,
 `e2e_growth.py` 83 of 83 and `check_portal_motion.py` 158 of 158. Later changes that day were not re-run through them.
 
+The API tests on 21 December 2026, with the command CI uses (`.github/CI.md`), Node 24.24.0 and `TZ=UTC`: 780 tests
+in 82 files, 778 passed, 0 failed, 2 skipped (a website test without the website folder next to the repository, and a
+file-permission test, which cannot work when run as root). The desktop app's unit tests the same day: 102 of 102. The
+24 October results and the table below are older.
+
 `npm run api:test` on 24 October 2026: 438 tests in 41 files; 437 passed and one failed, `portalShared` "modules page:
 each part switch is listed under its module…", which does not yet expect the stored `phone_sign_in` switch.
 
@@ -361,10 +428,12 @@ npm install
 npx expo start            # Metro; press a for the Android emulator, i for the iOS simulator (needs Xcode)
 ```
 
-The app reads the API address from `EXPO_PUBLIC_API_BASE` (see `.env.example`); unset, the Android emulator uses
-`http://10.0.2.2:3000` and the iOS simulator `http://localhost:3000`. In development builds, and in builds made with
-`EXPO_PUBLIC_ALLOW_SERVER_OVERRIDE=1` (the demo APK), a tester can change it in the app under **Me › Server**; store
-builds ignore any override. The session token lives in the device's secure store; the server requires the `X-Bioptime-Client: mobile`
+The app reads the API address from `EXPO_PUBLIC_API_BASE` (see `.env.example`); unset, a development build uses
+`http://10.0.2.2:3000` on the Android emulator and `http://localhost:3000` on the iOS simulator, and a release build
+has no address at all. In development builds, and in builds made with `EXPO_PUBLIC_ALLOW_SERVER_OVERRIDE=1` (the demo
+APK), a tester can change it in the app: "Change the server address (testers)" on the first screen, or **Server
+(testers)** under Profile, Settings, About (members) or More, Account (coaches and administrators); store builds ignore
+any override. The session token lives in the device's secure store; the server requires the `X-Bioptime-Client: mobile`
 header for every call.
 
 Android build without EAS:
@@ -381,10 +450,12 @@ JavaScript bundled, which is what `artifacts/bioptime-0.1.0-android-demo-release
 `artifacts/SHA256SUMS`). To build a release APK that starts on your own server, set its address when you build:
 `EXPO_PUBLIC_API_BASE=<your server URL> ./gradlew :app:createBundleReleaseJsAndAssets --rerun assembleRelease`
 (the address is a Gradle input of the bundle, and `--rerun` forces a fresh bundle). Without the
-variable the release build starts on the emulator's `http://10.0.2.2:3000`. Both variants are signed with the Android debug key: they install on emulators and test phones
-but are not store builds. The debug variant needs Metro running (`npx expo start`, `adb reverse tcp:8081 tcp:8081`).
+variable the release build has no server address, and a tester sets one in the app. Both variants are signed with the
+Android debug key: they install on emulators and test phones but are not store builds. The debug variant needs Metro running (`npx expo start`, `adb reverse tcp:8081 tcp:8081`).
 A store build needs an upload keystore created and kept by the owner, an HTTPS API address and cleartext turned off
-(`docs/PRODUCTION_READINESS.md`). `sh tools/emulator_smoke.sh [apk]` installs an APK on the running emulator, signs in
+(`docs/PRODUCTION_READINESS.md`). The release workflow builds the **all-in-one** app instead (`EXPO_PUBLIC_STAFF_APP=1`:
+the member app with the coach and administrator workspaces behind the three-door chooser) and publishes it as
+`Bioptime-android.apk`; `.github/CI.md` covers its server address, its signing key and the `client` variant. `sh tools/emulator_smoke.sh [apk]` installs an APK on the running emulator, signs in
 as the demo member and screenshots the tabs into `.local/emulator/`.
 iOS: `npx expo prebuild --platform ios`, then `npx expo run:ios --configuration Release --no-bundler --device <simulator
 udid>` builds the standalone app and installs it on the iOS Simulator (done on this Mac on 22 Oct 2026 with Xcode 27.1;
@@ -406,6 +477,8 @@ the real UI (an XCUITest that targets the installed app) and screenshots the tab
   the account page and the growth forms when served by (or pointed at) the API.
 - Every mutation writes an audit event; domain events go through an outbox with retries; notifications are recorded,
   and email, SMS and push are "logged" until a provider is configured.
+- The same server also runs bundled into one file (`npm run api:bundle`): inside the hosted demo's image (`Dockerfile`)
+  and inside the desktop app, each with the portal build and the built-in site (`apps/home`).
 - Each module is one descriptor per surface. In the API it brings its routes, jobs, event handlers, private-file rules,
   adherence provider, data export sections and demo data, and its switch gates them, with the exceptions listed under
   Switching modules on and off. Coach payloads
